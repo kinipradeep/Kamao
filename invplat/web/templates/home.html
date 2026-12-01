@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block body %}
+<section class="hero"><h1>Every company filing on NSE and BSE, made readable.</h1>
+<p>Board meetings, investor meets, management changes, results and governance signals — straight from exchange disclosures, summarised in plain English, linked to the original.</p>
+<form action="/companies" class="search"><input name="q" placeholder="Search a company, NSE symbol, BSE code or ISIN" aria-label="Search companies"><button class="btn">Search</button></form>
+<ul class="stats"><li><b>{{ "{:,}".format(stats.companies) }}</b> companies</li><li><b>{{ "{:,}".format(stats.filings) }}</b> filings</li><li><b>{{ "{:,}".format(stats.people) }}</b> directors &amp; KMPs</li><li><b>{{ "{:,}".format(stats.news) }}</b> headlines</li></ul></section>
+<div class="grid">
+<section><h2>Latest filings</h2><ul class="list">{% for f, co, sm in filings %}{% include "_filing.html" %}{% else %}<li class="muted">No filings yet — the filings agent hasn't run.</li>{% endfor %}</ul></section>
+<aside><h2>This week</h2><ul class="list ev">{% for e, co in events %}<li><time>{{ e.event_date.strftime('%a %d %b') }}</time><span class="tag">{{ event_label.get(e.kind, e.kind) }}</span>
+{% if co %}<a href="/c/{{ co.nse_symbol or co.isin }}">{{ co.nse_symbol or co.name }}</a>{% endif %}</li>{% else %}<li class="muted">No events scheduled.</li>{% endfor %}</ul>
+<p><a href="/calendar">Full calendar →</a></p>
+<h2>Market news</h2><ul class="list news">{% for n in news %}<li><a href="{{ n.url }}" rel="nofollow noopener" target="_blank">{{ n.title }}</a><small>{{ n.source }} · {{ n.published_at|ist }}</small></li>{% else %}<li class="muted">No headlines yet.</li>{% endfor %}</ul></aside>
+</div>{% endblock %}

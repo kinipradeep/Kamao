@@ -1,0 +1,6 @@
+<li class="filing"><div class="meta"><span class="tag t-{{ f.category }}">{{ f.category.replace('_',' ') }}</span>
+{% if co %}<a href="/c/{{ co.nse_symbol or co.isin }}">{{ co.nse_symbol or co.name }}</a>{% elif f.symbol %}<b>{{ f.symbol }}</b>{% endif %}
+<time>{{ f.filed_at|ist }}</time></div>
+<div class="subj">{{ f.subject }}</div>
+{% if sm %}<p class="sum">{{ sm.summary }}</p>{% elif f.detail %}<p class="sum muted">{{ f.detail[:220] }}{% if f.detail|length > 220 %}…{% endif %}</p>{% endif %}
+{% if f.pdf_url %}<a class="src" href="{{ f.pdf_url }}" rel="nofollow noopener" target="_blank">Original filing ({{ f.exchange }}) ↗</a>{% endif %}</li>

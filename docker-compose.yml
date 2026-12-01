@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: invplat
+      POSTGRES_USER: invplat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U invplat"], interval: 10s, retries: 5}
+
+  web:
+    build: .
+    restart: unless-stopped
+    command: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://invplat:${POSTGRES_PASSWORD}@db/invplat
+      DATA_DIR: /data
+    volumes: [appdata:/data]
+    depends_on: {db: {condition: service_healthy}}
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: python -m invplat.cli schedule
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://invplat:${POSTGRES_PASSWORD}@db/invplat
+      DATA_DIR: /data
+    volumes: [appdata:/data]
+    depends_on: {db: {condition: service_healthy}}
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: {DOMAIN: "${DOMAIN}"}
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data]
+    depends_on: [web]
+
+volumes: {pgdata: {}, appdata: {}, caddydata: {}}
