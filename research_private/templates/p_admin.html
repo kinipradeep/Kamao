@@ -1,14 +1,20 @@
 {% extends "p_base.html" %}{% block body %}
+{% if bg_used %}<div class="card err"><b>Break-glass was used in the last 7 days.</b> If that wasn't you, check the activity log below, reset your password and authenticator, and review who has root on the server.</div>{% endif %}
 <div class="card"><h2>People</h2><p class="muted">Sub-admins must be immediate family (spouse, dependent child, dependent parent): every account sends orders from this VM's static IP, and Zerodha only allows sharing it within immediate family.</p>
 <table><tr><th>User</th><th>Role</th><th>Relation</th><th>MFA</th><th>Zerodha account</th><th></th></tr>
 {% for u in users %}{% set a = accts.get(u.id) %}<tr><td>{{ u.display_name or u.username }} <span class="muted">{{ u.username }}</span>{% if not u.active %} (inactive){% endif %}</td><td>{{ u.role }}</td><td>{{ u.relation }}</td><td>{{ 'on' if u.mfa_enabled else 'pending' }}</td>
 <td>{% if a %}{{ a.label }} · {{ a.kite_user_id or 'not logged in yet' }}{% else %}—{% endif %}</td>
-<td>{% if u.role == 'subadmin' and u.active %}<form method="post" action="/admin/users/{{ u.id }}/deactivate"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn red">Deactivate</button></form>{% endif %}</td></tr>{% endfor %}</table></div>
+<td>{% if u.role == 'subadmin' %}<form method="post" action="/admin/users/{{ u.id }}/reset-mfa" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Reset authenticator</button></form>
+<form method="post" action="/admin/users/{{ u.id }}/temp-password" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Temporary password</button></form>
+<form method="post" action="/admin/users/{{ u.id }}/{{ 'deactivate' if u.active else 'reactivate' }}" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn {{ 'red' if u.active else 'ghost' }}">{{ 'Deactivate' if u.active else 'Reactivate' }}</button></form>{% endif %}</td></tr>{% endfor %}</table></div>
 <div class="card"><h3>Add a family sub-admin</h3><form method="post" action="/admin/users"><input type="hidden" name="token" value="{{ csrf }}"><div class="row">
 <label>Username<input name="username" required></label><label>Name<input name="display_name"></label><label>Temporary password (12+)<input name="password" type="password" minlength="12" required></label>
 <label>Relation<select name="relation">{% for k, v in relations.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label></div>
 <button class="btn">Add</button> <span class="muted">On first sign-in they set up their authenticator, then replace this temporary password with their own.</span></form></div>
-<div class="card"><h3>Link a Zerodha account</h3><p class="muted">Create a separate Kite Connect app for each person under your developer profile (₹500/month each), with the redirect URL of the address that person opens this app on. You are on <code>{{ redirect_url }}</code>{% if not redirect_ok %}, which Kite will refuse: it accepts only <code>https://</code> addresses or <code>http://127.0.0.1</code>. For family on their own phones, serve this app over HTTPS on your Tailscale network (<code>tailscale serve</code>) and register that <code>https://…ts.net/kite/callback</code> address{% endif %}. Your static IP applies to all of them.</p>
+<div class="card"><h3>Link a Zerodha account</h3><p class="muted">Create a separate Kite Connect app for each person under your developer profile (₹500/month each), with the redirect URL for how that person signs in:
+{% if phone_redirect %}<code>{{ phone_redirect }}</code> if they use the app on their phone or laptop over Tailscale, or {% endif %}<code>{{ tunnel_redirect }}</code> over an SSH tunnel.
+{% if not phone_redirect %}Family on their own phones need Tailscale HTTPS (Kite accepts only <code>https://</code> or <code>http://127.0.0.1</code>): add a Tailscale auth key in kamao.env, enable HTTPS Certificates in the Tailscale admin console, and run <code>sudo kamao-update</code>.{% endif %}
+Your static IP applies to all of them.</p>
 <form method="post" action="/admin/accounts"><input type="hidden" name="token" value="{{ csrf }}"><div class="row">
 <label>Person<select name="owner_id">{% for u in users if u.active and not accts.get(u.id) %}<option value="{{ u.id }}">{{ u.display_name or u.username }}</option>{% endfor %}</select></label>
 <label>Label<input name="label" placeholder="e.g. Spouse's Zerodha" required></label><label>API key<input name="api_key" required></label><label>API secret<input name="api_secret" type="password" required></label></div>
@@ -18,4 +24,6 @@
 <label>Max order value ₹<input name="max_order_value" type="number" value="{{ a.max_order_value|int }}"></label><label>Max orders/day<input name="max_orders_per_day" type="number" value="{{ a.max_orders_per_day }}"></label>
 <label>Max position % of account<input name="max_position_pct" type="number" step="0.5" value="{{ a.max_position_pct }}"></label><label>Risk per trade %<input name="risk_per_trade_pct" type="number" step="0.1" value="{{ a.risk_per_trade_pct }}"></label></div>
 <label><input type="checkbox" name="trading_enabled" value="yes" style="width:auto" {{ 'checked' if a.trading_enabled }}> Trading enabled</label>
-<label><input type="checkbox" name="allow_intraday" value="yes" style="width:auto" {{ 'checked' if a.allow_intraday }}> Allow intraday (MIS)</label><button class="btn ghost">Save</button></form></div>{% endfor %}{% endblock %}
+<label><input type="checkbox" name="allow_intraday" value="yes" style="width:auto" {{ 'checked' if a.allow_intraday }}> Allow intraday (MIS)</label><button class="btn ghost">Save</button></form></div>{% endfor %}
+{% include "p_emergency.html" %}
+{% include "p_audit.html" %}{% endblock %}

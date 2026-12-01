@@ -24,7 +24,7 @@ SECRETS = ["POSTGRES_PASSWORD", "SECRET_KEY", "MFA_KEY", "KITE_TOKEN_KEY", "PRIV
 FERNET = {"MFA_KEY", "KITE_TOKEN_KEY"}
 DEFAULTS = {
     "SITE_NAME": "Kamao", "CONTACT_EMAIL": "", "DOMAIN": "", "KAMAO_ADMIN_USER": "admin",
-    "KAMAO_ADMIN_EMAIL": "",
+    "KAMAO_ADMIN_EMAIL": "", "KAMAO_BACKUP_AGE_RECIPIENT": "",
     "KITE_API_KEY": "", "KITE_API_SECRET": "", "KITE_ALLOW_ORDERS": "0", "KITE_WATCHLIST": "", "BENCHMARK": "NIFTY 50",
     "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": "claude-haiku-5-5", "DIGEST_MODEL": "claude-haiku-5-5",
     "GEMINI_API_KEY": "", "GEMINI_MODEL": "", "OPENAI_API_KEY": "", "OPENAI_MODEL": "",
@@ -36,7 +36,8 @@ PUBLIC = ["COMPOSE_PROJECT_NAME", "ENV", "DOMAIN", "SITE_NAME", "CONTACT_EMAIL",
 PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDERS", "KITE_WATCHLIST", "BENCHMARK",
            "PRIVATE_SECRET_KEY", "PRIVATE_HOST", "PRIVATE_ALLOWED_NETS", "SHARE_RESEARCH_WITH_FAMILY",
            "DATABASE_URL", "READONLY_DB_PASSWORD", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "GEMINI_API_KEY",
-           "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "SENTIMENT_PROVIDER", "OVERLAY_PROVIDERS"]
+           "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "SENTIMENT_PROVIDER", "OVERLAY_PROVIDERS",
+           "PRIVATE_PUBLIC_URL"]
 
 
 def parse(path: Path) -> dict:
@@ -71,6 +72,10 @@ def validate(v: dict) -> list[str]:
         errs.append("CONTACT_EMAIL doesn't look like an email address")
     if v["KAMAO_ADMIN_EMAIL"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["KAMAO_ADMIN_EMAIL"]):
         errs.append("KAMAO_ADMIN_EMAIL doesn't look like an email address")
+    if v["KAMAO_BACKUP_AGE_RECIPIENT"] and not re.fullmatch(r"age1[0-9a-z]{58}", v["KAMAO_BACKUP_AGE_RECIPIENT"]):
+        errs.append("KAMAO_BACKUP_AGE_RECIPIENT must be an age public key (age1...); run age-keygen on your laptop")
+    if v.get("PRIVATE_PUBLIC_URL") and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{2,5})?", v["PRIVATE_PUBLIC_URL"]):
+        errs.append(f"PRIVATE_PUBLIC_URL must be https://host[:port]: {v['PRIVATE_PUBLIC_URL']!r}")
     if not re.fullmatch(r"[A-Za-z0-9.-]+", v["DOMAIN"]):
         errs.append(f"DOMAIN has invalid characters: {v['DOMAIN']!r}")
     if not re.fullmatch(r"[a-z][a-z0-9_.-]{2,31}", v["KAMAO_ADMIN_USER"]):
@@ -95,7 +100,10 @@ def write(path: Path, keys: list[str], values: dict, header: str):
     os.chmod(path, 0o600)
 
 
-def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: dict) -> dict:
+TAILNET = ",100.64.0.0/10,fd7a:115c:a1e0::/48"
+
+
+def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: dict, private_url: str = "") -> dict:
     existing = {**parse(repo / ".env"), **parse(repo / ".env.private")}
     cfg = parse(config) if config else {}
     v = {}
@@ -110,8 +118,11 @@ def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: d
     if not v["DOMAIN"]:
         v["DOMAIN"] = f"{ip.replace('.', '-')}.sslip.io" if ip else "localhost"
     v.update(COMPOSE_PROJECT_NAME="kamao", ENV="prod", COOKIE_SECURE="1",
-             PRIVATE_HOST="0.0.0.0" if tailscale else "127.0.0.1",
-             PRIVATE_ALLOWED_NETS="127.0.0.1/32,::1/128" + (",100.64.0.0/10" if tailscale else ""),
+             # Always localhost: phones reach it through `tailscale serve` (HTTPS :8443), which proxies to
+             # 127.0.0.1 and forwards the tailnet client address (hence the tailnet ranges).
+             PRIVATE_HOST="127.0.0.1",
+             PRIVATE_ALLOWED_NETS="127.0.0.1/32,::1/128" + (TAILNET if tailscale else ""),
+             PRIVATE_PUBLIC_URL=private_url.rstrip("/") if tailscale else "",
              DATABASE_URL=f"postgresql+psycopg://kamao_ro:{v['READONLY_DB_PASSWORD']}@127.0.0.1:5432/invplat")
     errs = validate(v)
     if errs:
@@ -120,7 +131,8 @@ def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: d
     write(repo / ".env", PUBLIC, v, note + "# PUBLIC site + worker. No Kite or research secrets here.\n")
     write(repo / ".env.private", PRIVATE, v, note + "# PRIVATE research + trading. Never share.\n")
     return {"domain": v["DOMAIN"], "admin_user": v["KAMAO_ADMIN_USER"],
-            "site_admin_email": v["KAMAO_ADMIN_EMAIL"], "generated": generated,
+            "site_admin_email": v["KAMAO_ADMIN_EMAIL"],
+            "backup_encrypted": bool(v["KAMAO_BACKUP_AGE_RECIPIENT"]), "private_url": v["PRIVATE_PUBLIC_URL"], "generated": generated,
             "readonly_password": v["READONLY_DB_PASSWORD"], "kite_configured": bool(v["KITE_API_KEY"]),
             "ai": [p for p in ("ANTHROPIC", "GEMINI", "OPENAI") if v[f"{p}_API_KEY"]]}
 
@@ -131,8 +143,9 @@ def main(argv=None):
     ap.add_argument("--config", type=Path)
     ap.add_argument("--ip", default="")
     ap.add_argument("--tailscale", action="store_true")
+    ap.add_argument("--private-url", default="", help="https://<host>.ts.net:8443 when served over Tailscale")
     a = ap.parse_args(argv)
-    out = render(a.repo, a.config, a.ip, a.tailscale, dict(os.environ))
+    out = render(a.repo, a.config, a.ip, a.tailscale, dict(os.environ), a.private_url)
     json.dump(out, sys.stdout)
 
 

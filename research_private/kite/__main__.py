@@ -10,6 +10,12 @@
   python -m research_private.kite serve             # private dashboard on 127.0.0.1:8765
   python -m research_private.kite schedule          # stream in market hours + 16:15 sync (if logged in)
   python -m research_private.kite logout
+Root / break-glass (run on the server; see deploy/breakglass.sh):
+  python -m research_private.kite breakglass on [--minutes 60] | off | status
+  python -m research_private.kite reset-mfa USERNAME          # lost phone
+  python -m research_private.kite reset-password USERNAME     # temporary password, must be replaced
+  python -m research_private.kite emergency-stop [--reason TEXT]
+  python -m research_private.kite audit [--limit 30]
 """
 import argparse
 import logging
@@ -107,6 +113,47 @@ def schedule():
     sch.start()
 
 
+def root_command(a) -> int:
+    """Server-side recovery. Whoever can run this has root on the VM, which is the trust anchor; every
+    action is written to the private app's activity log as 'root (server CLI)'."""
+    from .. import accounts
+    try:
+        if a.cmd == "breakglass":
+            if a.action == "on":
+                pw = accounts.activate_breakglass(a.minutes)
+                print(f"Break-glass ON for {a.minutes} minutes.\n"
+                      f"  username: {accounts.BREAKGLASS_USER}\n  password: {pw}   (shown once, not stored)\n"
+                      "Sign in to the private app; you'll set up a fresh authenticator. It can reset the admin's or\n"
+                      "family's authenticator/password and stop all trading. It cannot trade or see research.\n"
+                      "End early with: kamao-breakglass off")
+            elif a.action == "off":
+                print("Break-glass OFF" if accounts.deactivate_breakglass() else "Break-glass was already off")
+            else:
+                u = accounts.find_user(accounts.BREAKGLASS_USER)
+                on = bool(u and accounts.usable(u))
+                print(f"Break-glass is {'ON until ' + format(accounts._aware(u.expires_at), '%Y-%m-%d %H:%M') + ' UTC' if on else 'OFF'}")
+        elif a.cmd in ("reset-mfa", "reset-password"):
+            u = accounts.find_user(a.username)
+            if not u:
+                print(f"No such user: {a.username}", file=sys.stderr)
+                return 2
+            if a.cmd == "reset-mfa":
+                accounts.reset_mfa(u.id)
+                print(f"Authenticator removed for {u.username}; they set up a new one at next sign-in.")
+            else:
+                print(f"Temporary password for {u.username}: {accounts.set_temp_password(u.id)}\n"
+                      "(shown once; they must replace it after signing in)")
+        elif a.cmd == "emergency-stop":
+            print(f"Trading switched off on {accounts.emergency_stop(None, a.reason)} account(s).")
+        elif a.cmd == "audit":
+            for e in accounts.recent_audit(a.limit):
+                print(f"{accounts._aware(e.at):%Y-%m-%d %H:%M} UTC  {e.actor:<20} {e.action:<18} {e.detail or ''}")
+    except accounts.NotAllowed as e:
+        print(f"Refused: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="research_private.kite")
@@ -116,6 +163,16 @@ def main(argv=None):
     p = sub.add_parser("create-admin")
     p.add_argument("username")
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
+    p = sub.add_parser("breakglass")
+    p.add_argument("action", choices=["on", "off", "status"])
+    p.add_argument("--minutes", type=int, default=60)
+    for c in ("reset-mfa", "reset-password"):
+        p = sub.add_parser(c)
+        p.add_argument("username")
+    p = sub.add_parser("emergency-stop")
+    p.add_argument("--reason", default="")
+    p = sub.add_parser("audit")
+    p.add_argument("--limit", type=int, default=30)
     p = sub.add_parser("research")
     p.add_argument("--no-llm", action="store_true")
     p = sub.add_parser("sync-history")
@@ -132,6 +189,8 @@ def main(argv=None):
         create_user(a.username, pw, "admin", display_name=a.username, must_change=generated)
         print("Admin created. Sign in at http://127.0.0.1:8765 and scan the authenticator QR code."
               + (" You'll then choose your own password." if generated else ""))
+    elif a.cmd in ("breakglass", "reset-mfa", "reset-password", "emergency-stop", "audit"):
+        sys.exit(root_command(a))
     elif a.cmd == "research":
         from ..daily import run
         out = run(use_llm=not a.no_llm)

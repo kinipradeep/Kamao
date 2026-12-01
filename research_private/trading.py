@@ -156,6 +156,12 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
         raise TradeRefused("This confirmation expired or isn't yours — preview the order again")
     t: Ticket = pend["ticket"]
     acct_id = pend["account_id"]
+    with Session() as s:                              # re-check: an emergency stop may have happened since preview
+        live = s.get(KiteAccount, acct_id)
+    if not ksettings.KITE_ALLOW_ORDERS or not live or not live.trading_enabled:
+        _audit(user_id, acct_id, "refused", {"symbol": t.symbol, "qty": t.qty}, {"error": "trading switched off"},
+               t.source)
+        raise TradeRefused("Trading was switched off after your preview; nothing was sent")
     kite = kite or get_client(acct_id, allow_orders=True)
     params = dict(variety=pend["variety"], exchange=t.exchange, tradingsymbol=t.symbol, transaction_type=t.side,
                   quantity=t.qty, product=t.product, order_type=t.order_type, validity="DAY",

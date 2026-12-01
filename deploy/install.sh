@@ -54,7 +54,7 @@ base_system() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
   apt-get -yq -o Dpkg::Options::=--force-confold upgrade
-  apt-get install -yq ca-certificates curl git ufw fail2ban unattended-upgrades python3 jq
+  apt-get install -yq ca-certificates curl git ufw fail2ban unattended-upgrades python3 jq age
   timedatectl set-timezone Asia/Kolkata || true
   dpkg-reconfigure -f noninteractive unattended-upgrades || true
   systemctl enable --now fail2ban
@@ -104,7 +104,25 @@ install_tailscale() {
   log "Joining your Tailscale network (private app reachable from your devices)"
   command -v tailscale &>/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
   tailscale up --authkey="$key" --hostname=kamao --ssh=false || warn "tailscale up failed; check the auth key"
-  if tailscale ip -4 &>/dev/null; then TAILSCALE=1; fi
+  if tailscale ip -4 &>/dev/null; then
+    TAILSCALE=1
+    local name; name="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//' || true)"
+    if [[ -n "$name" ]]; then PRIVATE_URL="https://$name:8443"; fi
+  fi
+}
+
+# Private app over HTTPS on the tailnet (port 8443: 443 belongs to the public site). Kite only accepts
+# https:// redirect URLs (or http://127.0.0.1), so family on phones need this for Zerodha login.
+PRIVATE_URL=""
+tailscale_https() {
+  [[ $TAILSCALE == 1 ]] || return 0
+  # timeout: if HTTPS isn't enabled for the tailnet, serve prints an approval link and may wait for it
+  if timeout 45 tailscale serve --bg --https=8443 http://127.0.0.1:8765 >/tmp/kamao-ts-serve.log 2>&1; then
+    log "Private app on your tailnet: ${PRIVATE_URL:-https://<this-machine>.ts.net:8443}"
+  else
+    PRIVATE_URL_NOTE="Tailscale HTTPS isn't enabled yet: in the Tailscale admin console > DNS, enable MagicDNS and HTTPS Certificates, then run: sudo tailscale serve --bg --https=8443 http://127.0.0.1:8765"
+    warn "$PRIVATE_URL_NOTE"
+  fi
 }
 
 # ------------------------------------------------------------------ 6. firewall
@@ -115,7 +133,7 @@ firewall() {
   ufw allow OpenSSH
   ufw allow 80/tcp
   ufw allow 443/tcp
-  if [[ $TAILSCALE == 1 ]]; then ufw allow in on tailscale0 to any port 8765 proto tcp; fi
+  if [[ $TAILSCALE == 1 ]]; then ufw allow in on tailscale0 to any port 8443 proto tcp; fi
   ufw --force enable
 }
 
@@ -139,7 +157,7 @@ get_code() {
 SUMMARY=""
 render_settings() {
   log "Writing settings (.env for the public site, .env.private for Kite + research)"
-  local ts=(); [[ $TAILSCALE == 1 ]] && ts=(--tailscale)
+  local ts=(); [[ $TAILSCALE == 1 ]] && ts=(--tailscale --private-url "$PRIVATE_URL")
   SUMMARY="$(python3 "$KAMAO_DIR/deploy/render_env.py" --repo "$KAMAO_DIR" --config "$KAMAO_CONFIG" \
              --ip "${PUBLIC_IP:-}" "${ts[@]}")"
   mkdir -p "$KAMAO_DIR/inbox"
@@ -244,6 +262,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now kamao-backup.timer
   ln -sf "$KAMAO_DIR/deploy/update.sh" /usr/local/bin/kamao-update
+  ln -sf "$KAMAO_DIR/deploy/breakglass.sh" /usr/local/bin/kamao-breakglass
 }
 
 # ------------------------------------------------------------------ 11. report
@@ -266,8 +285,11 @@ report() {
     echo "Server IPv4:   $PUBLIC_IP   <- whitelist this as your static IP on developers.kite.trade"
     if [[ -n "${SITE_ADMIN_LINE:-}" ]]; then echo "$SITE_ADMIN_LINE"; fi
     echo "${ADMIN_LINE:-Private app admin: see earlier copy of this file}"
-    if [[ $TAILSCALE == 1 ]]; then
-      echo "Private app:   http://$(tailscale ip -4 | head -1):8765  (from any device on your Tailscale network)"
+    if [[ $TAILSCALE == 1 && -n "$PRIVATE_URL" ]]; then
+      echo "Private app:   $PRIVATE_URL  (from any device on your Tailscale network)"
+      echo "               or: ssh -L 8765:127.0.0.1:8765 ${SSH_USER:-root}@$PUBLIC_IP  then http://127.0.0.1:8765"
+      echo "Kite redirect: $PRIVATE_URL/kite/callback  (family phones)  or  http://127.0.0.1:8765/kite/callback (SSH tunnel)"
+      if [[ -n "${PRIVATE_URL_NOTE:-}" ]]; then echo "               NOTE: $PRIVATE_URL_NOTE"; fi
     else
       echo "Private app:   ssh -L 8765:127.0.0.1:8765 ${SSH_USER:-root}@$PUBLIC_IP   then open http://127.0.0.1:8765"
     fi
@@ -282,7 +304,12 @@ report() {
       echo "    Your first sign-in will ask you to set up the authenticator app."
     fi
     [[ "$kite" == "True" ]] || echo " 2. Add KITE_API_KEY / KITE_API_SECRET to $KAMAO_CONFIG and run: kamao-update"
-    echo " 3. On every Kite app set redirect URL: http://127.0.0.1:8765/kite/callback"
+    echo " 3. On every Kite app set the redirect URL shown above (the Kite redirect line)."
+    if [[ "$(summary "['backup_encrypted']")" != "True" ]]; then
+      echo " *. Backups are NOT encrypted and stay on this server. On your laptop: age-keygen -o kamao-backup.key"
+      echo "    then put its public key in KAMAO_BACKUP_AGE_RECIPIENT in $KAMAO_CONFIG and run: kamao-update"
+    fi
+    echo " Emergency access / lost phone: sudo kamao-breakglass   (root only; see README)"
     if [[ "$ai" == "[]" ]]; then echo " 4. Add AI keys (Anthropic / Gemini / OpenAI) to $KAMAO_CONFIG and run: kamao-update"; fi
     echo
     echo "Settings: $KAMAO_CONFIG (edit, then run kamao-update). Generated: $KAMAO_DIR/.env and .env.private"
@@ -317,6 +344,7 @@ main() {
   get_code
   render_settings
   start_services
+  tailscale_https
   readonly_role
   site_admin
   private_admin

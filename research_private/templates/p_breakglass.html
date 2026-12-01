@@ -1,0 +1,11 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card warn"><b>Break-glass session.</b> Ends at {{ expires.strftime('%d %b %H:%M') }} UTC. Every action here is logged and shown to the admin. This account cannot trade, link Zerodha apps or see research.
+To end it now, run <code>sudo kamao-breakglass off</code> on the server.</div>
+<div class="card"><h2>Recover an account</h2>
+<table><tr><th>Person</th><th>Role</th><th>Authenticator</th><th>Status</th><th></th></tr>
+{% for x in users %}<tr><td>{{ x.display_name or x.username }} <span class="muted">{{ x.username }}</span></td><td>{{ x.role }}</td><td>{{ 'on' if x.mfa_enabled else 'not set up' }}</td><td>{{ 'active' if x.active else 'inactive' }}</td>
+<td><form method="post" action="/admin/users/{{ x.id }}/reset-mfa" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Reset authenticator</button></form>
+<form method="post" action="/admin/users/{{ x.id }}/temp-password" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Temporary password</button></form>
+{% if x.role == 'subadmin' %}<form method="post" action="/admin/users/{{ x.id }}/{{ 'deactivate' if x.active else 'reactivate' }}" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn {{ 'red' if x.active else 'ghost' }}">{{ 'Deactivate' if x.active else 'Reactivate' }}</button></form>{% endif %}</td></tr>{% endfor %}</table></div>
+{% include "p_emergency.html" %}
+{% include "p_audit.html" %}{% endblock %}

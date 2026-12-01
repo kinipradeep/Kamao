@@ -11,6 +11,7 @@
   python -m invplat.cli create-admin you@example.com  # new admin; password prompted (installer: --password-stdin)
   python -m invplat.cli make-admin you@example.com    # promote an existing signed-up user
   python -m invplat.cli reset-mfa you@example.com     # lost phone + recovery codes
+  python -m invplat.cli reset-password you@example.com  # forgotten: prints a temporary one (must be replaced)
 """
 import argparse
 import getpass
@@ -88,6 +89,7 @@ def main(argv=None):
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
     p = sub.add_parser("make-admin"); p.add_argument("email")
     p = sub.add_parser("reset-mfa"); p.add_argument("email")
+    p = sub.add_parser("reset-password"); p.add_argument("email")
     a = ap.parse_args(argv)
     init_db()
     match a.cmd:
@@ -116,6 +118,15 @@ def main(argv=None):
                 u.session_epoch = (u.session_epoch or 0) + 1   # must sign in again (and enrol MFA)
                 s.commit()
                 print("ok: next sign-in requires two-step verification setup")
+        case "reset-password":
+            import secrets as _secrets
+            pw = _secrets.token_urlsafe(15)
+            with Session() as s:
+                u = s.query(User).filter_by(email=a.email.lower()).one()
+                u.password_hash, u.must_change_password = sec.hash_password(pw), True
+                u.session_epoch = (u.session_epoch or 0) + 1
+                s.commit()
+            print(f"Temporary password for {u.email}: {pw}\n(shown once; must be replaced after signing in)")
         case "reset-mfa":
             with Session() as s:
                 u = s.query(User).filter_by(email=a.email.lower()).one()

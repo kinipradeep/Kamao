@@ -154,6 +154,8 @@ def _signin(c, username, password, secret_holder):
         secret_holder[username] = secret
         r = c.post("/mfa/setup", data={"code": pyotp.TOTP(secret).now(), "token": _tok(c, "/mfa/setup")},
                    follow_redirects=False)
+        if "Save your recovery codes" in r.text:                         # shown once after enrolment
+            secret_holder[username + ":codes"] = re.findall(r'<code class="mono">([0-9a-f-]+)</code>', r.text)
     else:
         step = int(dt.datetime.now(dt.timezone.utc).timestamp()) // 30 + 1      # next step: not a replay
         code = pyotp.TOTP(secret_holder[username]).generate_otp(step)
@@ -168,7 +170,8 @@ def test_private_app_mfa_roles_and_kite_login(people, fake):
     assert c.get("/", follow_redirects=False).headers["location"] == "/login"
     r = c.post("/login", data={"username": "kini", "password": "wrong-password", "token": _tok(c, "/login")})
     assert "Wrong username or password" in r.text
-    assert _signin(c, "kini", "admin-password-1", secrets_).status_code == 303
+    r = _signin(c, "kini", "admin-password-1", secrets_)
+    assert r.status_code == 200 and len(secrets_["kini:codes"]) == 10
     assert "Family" in c.get("/").text and c.get("/admin").status_code == 200
 
     # password alone (new browser) can't re-enrol or get in
@@ -297,7 +300,13 @@ def test_subadmin_temporary_password_must_be_replaced(people, fake):
     admin = TestClient(app)
     _signin(admin, "kini", "admin-password-1", secrets_)
     page = admin.get("/admin")
-    assert "<code>http://testserver/kite/callback</code>, which Kite will refuse" in page.text   # http, not localhost
+    assert "<code>http://127.0.0.1:8765/kite/callback</code>" in page.text and "Tailscale HTTPS" in page.text
+    from research_private.kite import settings as ks
+    old_url, ks.PRIVATE_PUBLIC_URL = ks.PRIVATE_PUBLIC_URL, "https://kamao.tail1234.ts.net:8443"
+    try:
+        assert "<code>https://kamao.tail1234.ts.net:8443/kite/callback</code>" in admin.get("/admin").text
+    finally:
+        ks.PRIVATE_PUBLIC_URL = old_url
     r = admin.post("/admin/users", data={"username": "parent", "password": "temporary-pw-123",
                                          "relation": "dependent_parent", "display_name": "Amma",
                                          "token": _tok(admin, "/admin")}, follow_redirects=False)
@@ -330,3 +339,176 @@ def test_private_installer_admin_from_stdin_must_change(monkeypatch):
     monkeypatch.delenv("KAMAO_ADMIN_PASSWORD", raising=False)
     kmain.main(["create-admin", "owner", "--password-stdin"])
     assert seen["args"][:3] == ("owner", "generated-private-pw", "admin") and seen["kw"]["must_change"] is True
+
+
+# ------------------------------------------------------------------ recovery, break-glass, emergency stop
+def _admin_client(app):
+    """Signed-in admin. Clears the replay marker first: several tests sign the admin in within one 30 s
+    TOTP window, which the app (correctly) rejects as a replayed code."""
+    from research_private.kite.crypto import decrypt
+    with Session() as s:
+        u = s.query(PrivateUser).filter_by(username="kini").one()
+        u.mfa_last_step = None
+        s.commit()
+        holder = {x.username: decrypt(x.totp_secret_enc) for x in s.query(PrivateUser) if x.mfa_enabled}
+    c = TestClient(app)
+    if "kini" in holder:
+        c.post("/login", data={"username": "kini", "password": "admin-password-1", "token": _tok(c, "/login")})
+        c.post("/mfa", data={"code": pyotp.TOTP(holder["kini"]).now(), "token": _tok(c, "/mfa")})
+    else:
+        _signin(c, "kini", "admin-password-1", holder)
+    assert c.get("/admin", follow_redirects=False).status_code == 200
+    return c, holder
+
+
+def test_recovery_code_signs_in_once_and_admin_can_reset_family(people, fake):
+    from research_private.kite.server import app
+    sp = accounts.find_user("spouse")
+    accounts.reset_mfa(sp.id)                                               # root: start clean
+    holder = {}
+    c = TestClient(app)
+    r = _signin(c, "spouse", "spouse-password", holder)
+    codes = holder["spouse:codes"]
+    assert "Save your recovery codes" in r.text and len(codes) == 10 and len(set(codes)) == 10
+    with Session() as s:
+        stored = s.get(PrivateUser, sp.id).recovery_hashes
+    assert len(stored) == 10 and codes[0] not in str(stored)               # only hashes kept
+    lost = TestClient(app)                                                   # new phone-less device
+    lost.post("/login", data={"username": "spouse", "password": "spouse-password", "token": _tok(lost, "/login")})
+    r = lost.post("/mfa", data={"code": codes[0], "token": _tok(lost, "/mfa")}, follow_redirects=False)
+    assert r.status_code == 303 and lost.get("/", follow_redirects=False).status_code == 200
+    again = TestClient(app)
+    again.post("/login", data={"username": "spouse", "password": "spouse-password", "token": _tok(again, "/login")})
+    assert "didn't work" in html.unescape(again.post("/mfa", data={"code": codes[0], "token": _tok(again, "/mfa")}).text)
+
+    admin, _ = _admin_client(app)
+    r = admin.post(f"/admin/users/{sp.id}/reset-mfa", data={"token": _tok(admin, "/admin")})
+    assert "Authenticator removed" in r.text
+    assert lost.get("/", follow_redirects=False).headers["location"] == "/login"   # their sessions ended
+    r = admin.post(f"/admin/users/{sp.id}/temp-password", data={"token": _tok(admin, "/admin")})
+    temp = re.search(r"\): (\S+) —", html.unescape(r.text))[1]
+    assert accounts.verify_password("spouse", "spouse-password") is None and accounts.verify_password("spouse", temp)
+    actions = [e.action for e in accounts.recent_audit(10)]
+    assert {"reset_mfa", "temp_password", "recovery_code_used"} <= set(actions)
+    # the admin can't use family-recovery on themselves via the web, and family can't recover anyone
+    with pytest.raises(accounts.NotAllowed):
+        accounts.reset_mfa(people["admin"].id, people["admin"])
+    with pytest.raises(accounts.NotAllowed):
+        accounts.set_temp_password(people["admin"].id, accounts.find_user("spouse"))
+    # put the fixture password back for later tests
+    with Session() as s:
+        u = s.get(PrivateUser, sp.id)
+        u.password_hash, u.must_change_password = accounts._hash("spouse-password"), False
+        s.commit()
+
+
+def test_breakglass_window_powers_and_limits(people, fake, monkeypatch):
+    from research_private.kite.server import app
+    with pytest.raises(accounts.NotAllowed):
+        accounts.create_user("breakglass", "some-password-1", "subadmin", relation="spouse")   # reserved name
+    with pytest.raises(accounts.NotAllowed):
+        accounts.activate_breakglass(600)                                  # window capped
+    assert TestClient(app).post("/login", data={"username": "breakglass", "password": "x" * 20,
+                                                "token": "t"}).status_code in (200, 400, 403)
+    pw = accounts.activate_breakglass(30)
+    bg = TestClient(app)
+    bg.post("/login", data={"username": "breakglass", "password": pw, "token": _tok(bg, "/login")})
+    page = bg.get("/mfa/setup")
+    assert "Set up your authenticator" in page.text                      # fresh authenticator every activation
+    secret = re.search(r"Key: <code>([A-Z2-7]+)</code>", page.text)[1]
+    r = bg.post("/mfa/setup", data={"code": pyotp.TOTP(secret).now(), "token": _tok(bg, "/mfa/setup")},
+                follow_redirects=False)
+    assert r.headers["location"] == "/breakglass"                         # no recovery codes for a temporary account
+    assert "Break-glass session" in bg.get("/breakglass").text
+    for path in ("/", "/trade", "/orders", "/kite/login", "/research", "/ideas", "/admin", "/captures"):
+        assert bg.get(path, follow_redirects=False).headers["location"] == "/breakglass", path
+    r = bg.post("/admin/accounts", data={"owner_id": people["admin"].id, "label": "x", "api_key": "k", "api_secret": "s",
+                                        "family_confirmed": "yes", "token": _tok(bg, "/breakglass")},
+                follow_redirects=False)
+    assert r.headers["location"] == "/breakglass"                         # can't link Zerodha apps
+
+    # recover the admin (lost phone + forgotten password)
+    admin_id = people["admin"].id
+    assert "Authenticator removed" in bg.post(f"/admin/users/{admin_id}/reset-mfa",
+                                              data={"token": _tok(bg, "/breakglass")}).text
+    r = bg.post(f"/admin/users/{admin_id}/temp-password", data={"token": _tok(bg, "/breakglass")})
+    assert "Temporary password" in r.text
+    # emergency stop
+    enable(people["a1"].id)
+    enable(people["a2"].id)
+    r = bg.post("/admin/emergency-stop", data={"reason": "phone stolen", "token": _tok(bg, "/breakglass")})
+    assert "switched off on 2 account" in r.text
+    with Session() as s:
+        assert not any(a.trading_enabled for a in s.query(KiteAccount))
+    log = {(e.actor, e.action) for e in accounts.recent_audit(20)}
+    for action in ("reset_mfa", "temp_password", "emergency_stop"):
+        assert ("breakglass", action) in log
+    assert ("root (server CLI)", "breakglass_on") in log
+
+    # window closes -> session ends immediately, and the password stops working
+    with Session() as s:
+        u = s.query(PrivateUser).filter_by(username="breakglass").one()
+        u.expires_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)
+        s.commit()
+    assert bg.get("/breakglass", follow_redirects=False).headers["location"] == "/login"
+    assert accounts.verify_password("breakglass", pw) is None
+    # off, and status from the CLI
+    pw2 = accounts.activate_breakglass(10)
+    assert accounts.verify_password("breakglass", pw) is None and accounts.verify_password("breakglass", pw2)
+    assert accounts.deactivate_breakglass() and accounts.verify_password("breakglass", pw2) is None
+    # restore the admin for later tests (root path)
+    with Session() as s:
+        u = s.get(PrivateUser, admin_id)
+        u.password_hash, u.must_change_password = accounts._hash("admin-password-1"), False
+        s.commit()
+
+
+def test_admin_sees_breakglass_banner_and_audit(people, fake):
+    from research_private.kite.server import app
+    accounts.activate_breakglass(5)
+    accounts.deactivate_breakglass()
+    c, _ = _admin_client(app)
+    page = html.unescape(c.get("/admin").text)
+    assert "Break-glass was used in the last 7 days" in page and "Activity log" in page
+    assert "breakglass_on" in page and ">breakglass<" not in page.split("Activity log")[0]   # not listed as a person
+
+
+def test_emergency_stop_blocks_confirm_of_earlier_preview(people, fake, monkeypatch):
+    admin, a1 = people["admin"], people["a1"]
+    login_kite(a1.id, fake)
+    monkeypatch.setattr(ksettings, "KITE_ALLOW_ORDERS", True)
+    enable(a1.id, max_order_value=50000)
+    t = trading.Ticket(symbol="TCS", side="BUY", qty=1, price=100.0)
+    pv = trading.preview(admin.id, t, now=MARKET)
+    assert pv["confirm_token"]
+    sent = len(fake.orders)
+    assert accounts.emergency_stop(None, "test") >= 1
+    with pytest.raises(trading.TradeRefused, match="switched off after your preview"):
+        trading.confirm(admin.id, pv["confirm_token"])
+    assert len(fake.orders) == sent                                        # nothing reached Zerodha
+
+
+def test_root_cli_commands(people, capsys):
+    from research_private.kite import __main__ as kmain
+    with pytest.raises(SystemExit) as e:
+        kmain.main(["breakglass", "on", "--minutes", "15"])
+    out = capsys.readouterr().out
+    assert e.value.code == 0 and "password:" in out and "Break-glass ON for 15 minutes" in out
+    with pytest.raises(SystemExit):
+        kmain.main(["breakglass", "status"])
+    assert "ON until" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        kmain.main(["breakglass", "off"])
+    with pytest.raises(SystemExit):
+        kmain.main(["reset-password", "spouse"])
+    assert "Temporary password for spouse" in capsys.readouterr().out.split("OFF")[-1]
+    with pytest.raises(SystemExit) as e:
+        kmain.main(["reset-mfa", "nobody"])
+    assert e.value.code == 2
+    with pytest.raises(SystemExit):
+        kmain.main(["audit", "--limit", "5"])
+    assert "root (server CLI)" in capsys.readouterr().out
+    with Session() as s:                                                    # restore fixture password
+        u = s.query(PrivateUser).filter_by(username="spouse").one()
+        u.password_hash, u.must_change_password = accounts._hash("spouse-password"), False
+        s.commit()
