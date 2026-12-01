@@ -6,6 +6,12 @@
 <form method="post" action="/account/consent"><input type="hidden" name="token" value="{{ csrf }}">
 <label class="check"><input type="checkbox" name="email_alerts" value="yes" {{ 'checked' if consents.get('email_alerts') and consents['email_alerts'].granted }}> Email alerts for watchlist events</label><button class="btn ghost">Save</button></form>
 <p><a href="/account/export">Download my data (JSON)</a></p>
+<h2>Security</h2>
+{% if user.mfa_enabled %}<p>Two-step verification is <b>on</b> ({{ recovery_left }} recovery codes left).</p>
+{% if not user.is_admin %}<details><summary>Turn off two-step verification</summary><form method="post" action="/mfa/disable"><input type="hidden" name="token" value="{{ csrf }}">
+<label>Current code<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><button class="btn ghost">Turn off</button></form></details>{% endif %}
+{% else %}<p>Two-step verification is off. <a class="btn ghost" href="/mfa/setup">Turn it on</a></p>{% endif %}
+<form method="post" action="/account/logout-everywhere"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out on all devices</button></form>
 <details><summary>Delete my account</summary><form method="post" action="/account/delete"><input type="hidden" name="token" value="{{ csrf }}">
-<label>Type <b>{{ user.email }}</b> to confirm<input name="confirm" required></label><button class="btn danger">Delete permanently</button></form></details>
+<label>Your password<input name="password" type="password" autocomplete="current-password" required></label><button class="btn danger">Delete permanently</button></form></details>
 {% if user.is_admin %}<p><a href="/admin">Admin: agent health →</a></p>{% endif %}</aside></div>{% endblock %}

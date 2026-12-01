@@ -137,7 +137,7 @@ class NseApiSource:
         filed = (filed.to_pydatetime() if pd.notna(filed) else dt.datetime.now()).replace(tzinfo=IST)
         subject = (x.get("desc") or "").strip()
         detail = (x.get("attchmntText") or "").strip()
-        ref = str(x.get("seq_id") or hashlib.sha1(f"{x.get('symbol')}{when}{subject}".encode()).hexdigest()[:20])
+        ref = str(x.get("seq_id") or hashlib.sha1(f"{x.get('symbol')}{when}{subject}".encode(), usedforsecurity=False).hexdigest()[:20])
         return RawFiling("NSE", ref, x.get("symbol"), x.get("sm_isin"), subject, detail, filed,
                          x.get("attchmntFile"), url)
 
@@ -153,7 +153,7 @@ class InboxSource:
         for p in sorted(settings.INBOX.glob("announcements_*.csv")):
             for r in pd.read_csv(p).fillna("").to_dict("records"):
                 filed = pd.to_datetime(r["filed_at"], dayfirst=True).to_pydatetime().replace(tzinfo=IST)
-                ref = hashlib.sha1(f"{r['symbol']}{r['filed_at']}{r['subject']}".encode()).hexdigest()[:20]
+                ref = hashlib.sha1(f"{r['symbol']}{r['filed_at']}{r['subject']}".encode(), usedforsecurity=False).hexdigest()[:20]
                 out.append(RawFiling(r.get("exchange") or "BSE", ref, r["symbol"] or None, r["isin"] or None,
                                      r["subject"], r["detail"], filed, r["pdf_url"] or None, f"file://{p.name}"))
         return out

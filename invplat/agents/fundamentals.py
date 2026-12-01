@@ -9,7 +9,7 @@ can't be republished on the public site.
 """
 from __future__ import annotations
 import datetime as dt
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET   # untrusted XML: no entity expansion / XXE
 from collections import defaultdict
 from sqlalchemy import select
 from .. import settings

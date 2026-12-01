@@ -8,5 +8,5 @@
 <aside><h2>This week</h2><ul class="list ev">{% for e, co in events %}<li><time>{{ e.event_date.strftime('%a %d %b') }}</time><span class="tag">{{ event_label.get(e.kind, e.kind) }}</span>
 {% if co %}<a href="/c/{{ co.nse_symbol or co.isin }}">{{ co.nse_symbol or co.name }}</a>{% endif %}</li>{% else %}<li class="muted">No events scheduled.</li>{% endfor %}</ul>
 <p><a href="/calendar">Full calendar →</a></p>
-<h2>Market news</h2><ul class="list news">{% for n in news %}<li><a href="{{ n.url }}" rel="nofollow noopener" target="_blank">{{ n.title }}</a><small>{{ n.source }} · {{ n.published_at|ist }}</small></li>{% else %}<li class="muted">No headlines yet.</li>{% endfor %}</ul></aside>
+<h2>Market news</h2><ul class="list news">{% for n in news %}<li><a href="{{ n.url|safe_url or '#' }}" rel="nofollow noopener" target="_blank">{{ n.title }}</a><small>{{ n.source }} · {{ n.published_at|ist }}</small></li>{% else %}<li class="muted">No headlines yet.</li>{% endfor %}</ul></aside>
 </div>{% endblock %}

@@ -14,8 +14,11 @@ from .client import NotLoggedIn, get_client
 from .store import LatestTick, Session, init_db
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+_TESTING = __import__("os").getenv("KAMAO_TESTING") == "1"
 basic = HTTPBasic()
 CSRF = secrets.token_urlsafe(24)          # per-process; forms carry it
+_LOGIN_STATES: dict[str, float] = {}      # one-time OAuth-style state values (login CSRF protection)
+STATE_TTL_S = 600
 
 
 def owner(cred: HTTPBasicCredentials = Depends(basic)):
@@ -29,7 +32,7 @@ def owner(cred: HTTPBasicCredentials = Depends(basic)):
 @app.middleware("http")
 async def local_only(request: Request, call_next):
     host = request.client.host if request.client else ""
-    if host not in ("127.0.0.1", "::1", "testclient"):
+    if host not in ("127.0.0.1", "::1") and not (host == "testclient" and _TESTING):
         return HTMLResponse("Forbidden", status_code=403)
     resp = await call_next(request)
     resp.headers["X-Frame-Options"] = "DENY"
@@ -110,11 +113,26 @@ def _with_scores(hold: pd.DataFrame) -> pd.DataFrame:
 
 @app.get("/kite/login")
 def kite_login(_=Depends(owner)):
-    return RedirectResponse(auth.login_url())
+    import time
+    from urllib.parse import quote
+    state = secrets.token_urlsafe(24)
+    _LOGIN_STATES[state] = time.time()
+    # Kite echoes redirect_params back on the callback; we require our one-time state.
+    return RedirectResponse(auth.login_url() + "&redirect_params=" + quote(f"state={state}"))
+
+
+def _consume_state(state: str) -> bool:
+    import time
+    for k, at in list(_LOGIN_STATES.items()):
+        if time.time() - at > STATE_TTL_S:
+            _LOGIN_STATES.pop(k, None)
+    return bool(state) and _LOGIN_STATES.pop(state, None) is not None
 
 
 @app.get("/kite/callback", response_class=HTMLResponse)
-def kite_callback(request_token: str = "", status: str = "", _=Depends(owner)):
+def kite_callback(request_token: str = "", status: str = "", state: str = "", _=Depends(owner)):
+    if not _consume_state(state):
+        return page("<p>Login link expired or wasn't started here. <a href=/kite/login>Start again</a></p>")
     if status != "success" or not request_token:
         return page("<p>Login was cancelled or failed. <a href=/>Back</a></p>")
     info = auth.complete_login(request_token)

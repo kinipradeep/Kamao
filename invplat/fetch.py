@@ -16,6 +16,16 @@ class Blocked(Exception):
     pass
 
 
+def _guard(url: str):
+    """SSRF guard for every outbound fetch: http(s) only, public hosts only."""
+    from .security import is_public_host
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise Blocked(f"refusing non-http(s) URL: {url[:80]}")
+    if not is_public_host(p.hostname):
+        raise Blocked(f"refusing private/internal host: {p.hostname}")
+
+
 def _allowed(url: str) -> bool:
     host = urlparse(url)
     base = f"{host.scheme}://{host.netloc}"
@@ -45,7 +55,9 @@ def session_for(host: str, warmup: str | None = None) -> requests.Session:
     return _sessions[host]
 
 
-def get(url: str, *, warmup: str | None = None, check_robots: bool = True, **kw) -> requests.Response:
+def get(url: str, *, warmup: str | None = None, check_robots: bool = True, max_bytes: int | None = None,
+        **kw) -> requests.Response:
+    _guard(url)
     host = urlparse(url).netloc
     if check_robots and not _allowed(url):
         raise Blocked(f"robots.txt disallows {url}")
@@ -56,11 +68,24 @@ def get(url: str, *, warmup: str | None = None, check_robots: bool = True, **kw)
     for attempt in range(3):
         _last[host] = time.monotonic()
         try:
-            r = s.get(url, timeout=kw.pop("timeout", 30), **kw)
+            r = s.get(url, timeout=kw.get("timeout", 30), stream=max_bytes is not None,
+                      allow_redirects=False, **{k: v for k, v in kw.items() if k != "timeout"})
+            if r.is_redirect:                      # follow redirects ourselves so each hop is SSRF-checked
+                url = requests.compat.urljoin(url, r.headers.get("location", ""))
+                _guard(url)
+                continue
             if r.status_code in (429, 503):
                 time.sleep(10 * (attempt + 1))
                 continue
             r.raise_for_status()
+            if max_bytes is not None:              # cap download size (PDF bombs, runaway responses)
+                body = bytearray()
+                for chunk in r.iter_content(65536):
+                    body += chunk
+                    if len(body) > max_bytes:
+                        r.close()
+                        raise Blocked(f"response over {max_bytes} bytes: {url[:80]}")
+                r._content = bytes(body)
             return r
         except requests.RequestException:
             if attempt == 2:

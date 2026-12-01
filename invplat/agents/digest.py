@@ -33,9 +33,17 @@ BANNED = re.compile(r"\b(buy|sell|hold|target price|undervalued|overvalued|multi
                     r"accumulate|must[- ]own|opportunity)\b", re.I)
 
 
+def attachment_allowed(url: str) -> bool:
+    from urllib.parse import urlparse
+    p = urlparse(url or "")
+    return p.scheme == "https" and (p.hostname or "") in settings.ATTACHMENT_HOSTS
+
+
 def pdf_text(url: str, max_chars: int = 30000) -> str:
     from pypdf import PdfReader
-    data = fetch.get(url, check_robots=False).content     # attachments linked from public filings
+    if not attachment_allowed(url):                       # SSRF: filing data is untrusted input
+        raise fetch.Blocked(f"attachment host not allowed: {url[:80]}")
+    data = fetch.get(url, check_robots=False, max_bytes=settings.MAX_ATTACHMENT_MB * 1024 * 1024).content
     reader = PdfReader(io.BytesIO(data))
     out = []
     for page in reader.pages[:25]:

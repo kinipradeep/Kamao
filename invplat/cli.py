@@ -9,6 +9,7 @@
   python -m invplat.cli xbrl                 # fundamentals from data/inbox/xbrl
   python -m invplat.cli schedule             # run everything on a timetable (worker container)
   python -m invplat.cli make-admin you@example.com
+  python -m invplat.cli reset-mfa you@example.com     # lost phone + recovery codes
 """
 import argparse
 import logging
@@ -47,6 +48,7 @@ def main(argv=None):
         sub.add_parser(c)
     p = sub.add_parser("filings"); p.add_argument("--days", type=int, default=1)
     p = sub.add_parser("make-admin"); p.add_argument("email")
+    p = sub.add_parser("reset-mfa"); p.add_argument("email")
     a = ap.parse_args(argv)
     init_db()
     match a.cmd:
@@ -61,8 +63,16 @@ def main(argv=None):
             with Session() as s:
                 u = s.query(User).filter_by(email=a.email.lower()).one()
                 u.is_admin = True
+                u.session_epoch = (u.session_epoch or 0) + 1   # must sign in again (and enrol MFA)
                 s.commit()
-                print("ok")
+                print("ok: next sign-in requires two-step verification setup")
+        case "reset-mfa":
+            with Session() as s:
+                u = s.query(User).filter_by(email=a.email.lower()).one()
+                u.mfa_enabled, u.mfa_secret_enc, u.mfa_last_step, u.recovery_hashes = False, None, None, []
+                u.session_epoch = (u.session_epoch or 0) + 1
+                s.commit()
+                print("MFA reset; all sessions signed out")
 
 
 if __name__ == "__main__":

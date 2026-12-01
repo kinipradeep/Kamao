@@ -2,28 +2,36 @@
 Run: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000"""
 from __future__ import annotations
 import datetime as dt
-import json
 import re
 import secrets
-import time
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
-import bcrypt
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, func, or_, select
 from starlette.middleware.sessions import SessionMiddleware
+from .. import security as sec
 from .. import settings
 from ..db import (AgentRun, BoardRole, Company, Consent, Deal, Event, Filing, Financial, News, Person,
                   Session, Summary, User, Watch, counts, init_db)
 
 HERE = Path(__file__).parent
 NOTICE_VERSION = "2026-12-01"
-app = FastAPI(title=settings.SITE_NAME, docs_url=None, redoc_url=None)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    settings.check_production_config()
+    init_db()
+    yield
+
+
+app = FastAPI(title=settings.SITE_NAME, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY, same_site="lax",
-                   https_only=settings.SECRET_KEY != "dev-only-change-me", max_age=14 * 86400)
+                   https_only=settings.COOKIE_SECURE, max_age=14 * 86400, session_cookie="kamao_session")
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 tpl = Jinja2Templates(directory=HERE / "templates")
 tpl.env.globals.update(site=settings.SITE_NAME, disclaimer=settings.DISCLAIMER,
@@ -34,11 +42,22 @@ tpl.env.globals["event_label"] = EVENT_LABEL
 tpl.env.filters["ist"] = lambda d: (d.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30)))
                                     .strftime("%d %b %Y, %H:%M") if d else "")
 tpl.env.filters["cr"] = lambda v: "" if v is None else f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.2f}"
+tpl.env.filters["safe_url"] = sec.safe_url
 
 
-@app.on_event("startup")
-def _startup():
-    init_db()
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Defence in depth (Caddy sets these too)."""
+    resp = await call_next(request)
+    h = resp.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("X-Frame-Options", "DENY")
+    h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    h.setdefault("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+                                            "script-src 'self'; frame-ancestors 'none'; form-action 'self'")
+    if request.url.path.startswith(("/login", "/mfa", "/account", "/admin", "/signup")):
+        h["Cache-Control"] = "no-store"
+    return resp
 
 
 # ------------------------------------------------------------------ helpers
@@ -49,7 +68,13 @@ def db():
 
 def current_user(request: Request, s=Depends(db)) -> User | None:
     uid = request.session.get("uid")
-    return s.get(User, uid) if uid else None
+    if not uid:
+        return None
+    u = s.get(User, uid)
+    if not u or request.session.get("ep") != (u.session_epoch or 0):   # revoked ("log out everywhere")
+        request.session.clear()
+        return None
+    return u
 
 
 def csrf(request: Request) -> str:
@@ -59,7 +84,7 @@ def csrf(request: Request) -> str:
 
 
 def check_csrf(request: Request, token: str):
-    if not token or token != request.session.get("csrf"):
+    if not sec.same(token, request.session.get("csrf")):
         raise HTTPException(400, "Form expired, please reload the page")
 
 
@@ -67,15 +92,21 @@ def render(request: Request, name: str, user=None, **ctx):
     return tpl.TemplateResponse(request, name, {"user": user, "csrf": csrf(request), **ctx})
 
 
-_attempts: dict[str, list[float]] = defaultdict(list)
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"     # real IP via uvicorn --proxy-headers
 
 
 def throttle(key: str, limit=8, window=600):
-    now = time.time()
-    _attempts[key] = [t for t in _attempts[key] if now - t < window]
-    if len(_attempts[key]) >= limit:
+    if sec.throttle_hit(key, limit, window):
         raise HTTPException(429, "Too many attempts, try again in a few minutes")
-    _attempts[key].append(now)
+
+
+def start_session(request: Request, u: User, mfa: bool):
+    request.session.clear()                       # new session id material (no fixation)
+    request.session["uid"] = u.id
+    request.session["ep"] = u.session_epoch or 0
+    if mfa:
+        request.session["mfa_at"] = dt.datetime.now(dt.timezone.utc).timestamp()
 
 
 def governance_flags(s, isin: str) -> list[str]:
@@ -197,28 +228,26 @@ def signup(request: Request, email: str = Form(...), password: str = Form(...), 
            consent_account: str = Form(""), consent_alerts: str = Form(""), token: str = Form(""),
            s=Depends(db)):
     check_csrf(request, token)
-    throttle(f"signup:{request.client.host if request.client else ''}")
+    throttle(f"signup:{client_ip(request)}", limit=10, window=3600)
     email = email.strip().lower()
     err = None
-    if not EMAIL.match(email):
+    if not EMAIL.match(email) or len(email) > 254:
         err = "Enter a valid email address."
-    elif len(password) < 10:
-        err = "Use at least 10 characters for your password."
+    elif (pw_err := sec.password_problem(password)):
+        err = pw_err
     elif consent_account != "yes":
         err = "Please accept the privacy notice to create an account."
     elif s.scalar(select(User.id).where(User.email == email)):
         err = "An account with this email already exists."
     if err:
         return render(request, "signup.html", None, error=err)
-    u = User(email=email, name=name.strip()[:120] or None,
-             password_hash=bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode())
+    u = User(email=email, name=name.strip()[:120] or None, password_hash=sec.hash_password(password))
     s.add(u)
     s.flush()
     s.add(Consent(user_id=u.id, purpose="account", notice_version=NOTICE_VERSION, granted=True))
     s.add(Consent(user_id=u.id, purpose="email_alerts", notice_version=NOTICE_VERSION, granted=consent_alerts == "yes"))
     s.commit()
-    request.session.clear()
-    request.session["uid"] = u.id
+    start_session(request, u, mfa=False)
     return RedirectResponse("/account", status_code=303)
 
 
@@ -229,15 +258,127 @@ def login_form(request: Request, user=Depends(current_user)):
 
 @app.post("/login")
 def login(request: Request, email: str = Form(...), password: str = Form(...), token: str = Form(""),
-          s=Depends(db)):
+          next: str = Form("/"), s=Depends(db)):
     check_csrf(request, token)
-    throttle(f"login:{email.lower()}")
-    u = s.scalar(select(User).where(User.email == email.strip().lower()))
-    if not u or not bcrypt.checkpw(password.encode(), u.password_hash.encode()):
+    email = email.strip().lower()
+    throttle(f"login:ip:{client_ip(request)}", limit=30, window=600)
+    throttle(f"login:acct:{email}", limit=8, window=600)
+    u = s.scalar(select(User).where(User.email == email))
+    if not sec.verify_password(password, u.password_hash if u else None):
         return render(request, "login.html", None, error="Email or password is incorrect.")
-    request.session.clear()
-    request.session["uid"] = u.id
-    return RedirectResponse("/", status_code=303)
+    sec.throttle_clear(f"login:acct:{email}")
+    if u.mfa_enabled or u.is_admin:
+        # password OK, second factor pending: no "uid" in the session yet
+        request.session.clear()
+        request.session.update(pending_uid=u.id, pending_at=_now(), next=sec.safe_next(next))
+        return RedirectResponse("/login/mfa" if u.mfa_enabled else "/mfa/setup", status_code=303)
+    start_session(request, u, mfa=False)
+    return RedirectResponse(sec.safe_next(next), status_code=303)
+
+
+def _now() -> float:
+    return dt.datetime.now(dt.timezone.utc).timestamp()
+
+
+PENDING_TTL_S = 300
+
+
+def pending_user(request: Request, s) -> User | None:
+    uid, at = request.session.get("pending_uid"), request.session.get("pending_at", 0)
+    if not uid or _now() - at > PENDING_TTL_S:
+        return None
+    return s.get(User, uid)
+
+
+@app.get("/login/mfa", response_class=HTMLResponse)
+def mfa_form(request: Request, s=Depends(db)):
+    if not pending_user(request, s):
+        return RedirectResponse("/login", status_code=303)
+    return render(request, "mfa_verify.html", None, error=None)
+
+
+@app.post("/login/mfa")
+def mfa_verify(request: Request, code: str = Form(""), token: str = Form(""), s=Depends(db)):
+    check_csrf(request, token)
+    u = pending_user(request, s)
+    if not u or not u.mfa_enabled:
+        return RedirectResponse("/login", status_code=303)
+    throttle(f"mfa:{u.id}", limit=6, window=600)
+    secret = sec.decrypt_secret(u.mfa_secret_enc)
+    ok = False
+    if secret and (step := sec.verify_totp(secret, code, u.mfa_last_step)) is not None:
+        u.mfa_last_step, ok = step, True
+    elif (remaining := sec.use_recovery_code(code, u.recovery_hashes or [])) is not None:
+        u.recovery_hashes, ok = remaining, True
+    if not ok:
+        return render(request, "mfa_verify.html", None, error="That code didn't work. Try the current code.")
+    s.commit()
+    sec.throttle_clear(f"mfa:{u.id}")
+    nxt = request.session.get("next", "/")
+    start_session(request, u, mfa=True)
+    return RedirectResponse(sec.safe_next(nxt), status_code=303)
+
+
+def setup_user(request: Request, s, user: User | None) -> User | None:
+    return user or pending_user(request, s)
+
+
+@app.get("/mfa/setup", response_class=HTMLResponse)
+def mfa_setup_form(request: Request, s=Depends(db), user=Depends(current_user)):
+    u = setup_user(request, s, user)
+    if not u:
+        return RedirectResponse("/login", status_code=303)
+    if u.mfa_enabled:
+        return RedirectResponse("/account", status_code=303)
+    secret = sec.decrypt_secret(u.mfa_secret_enc)
+    if not secret:                       # create once, keep until confirmed (stable across reloads)
+        secret = sec.new_totp_secret()
+        u.mfa_secret_enc = sec.encrypt_secret(secret)
+        s.commit()
+    uri = sec.provisioning_uri(secret, u.email)
+    return render(request, "mfa_setup.html", user, qr=sec.qr_svg_data_uri(uri), secret=secret,
+                  forced=user is None, error=None)
+
+
+@app.post("/mfa/setup")
+def mfa_setup(request: Request, code: str = Form(""), token: str = Form(""), s=Depends(db),
+              user=Depends(current_user)):
+    check_csrf(request, token)
+    u = setup_user(request, s, user)
+    if not u or u.mfa_enabled:
+        return RedirectResponse("/login", status_code=303)
+    throttle(f"mfa:{u.id}", limit=6, window=600)
+    secret = sec.decrypt_secret(u.mfa_secret_enc)
+    step = sec.verify_totp(secret, code, None) if secret else None
+    if step is None:
+        uri = sec.provisioning_uri(secret, u.email)
+        return render(request, "mfa_setup.html", user, qr=sec.qr_svg_data_uri(uri), secret=secret,
+                      forced=user is None, error="That code didn't match. Check your phone's clock and try again.")
+    codes, hashes = sec.new_recovery_codes()
+    u.mfa_enabled, u.mfa_last_step, u.recovery_hashes = True, step, hashes
+    u.session_epoch = (u.session_epoch or 0) + 1          # sign out other sessions
+    s.commit()
+    nxt = request.session.get("next", "/account")
+    start_session(request, u, mfa=True)
+    return render(request, "recovery_codes.html", u, codes=codes, next=sec.safe_next(nxt, "/account"))
+
+
+@app.post("/mfa/disable")
+def mfa_disable(request: Request, code: str = Form(""), token: str = Form(""), s=Depends(db),
+                user=Depends(current_user)):
+    check_csrf(request, token)
+    if not user:
+        raise HTTPException(401)
+    if user.is_admin:
+        raise HTTPException(400, "Two-step verification is required for admin accounts")
+    throttle(f"mfa:{user.id}", limit=6, window=600)
+    secret = sec.decrypt_secret(user.mfa_secret_enc)
+    if not secret or sec.verify_totp(secret, code, user.mfa_last_step) is None:
+        raise HTTPException(400, "Enter a current code from your authenticator app to turn this off")
+    u = s.get(User, user.id)
+    u.mfa_enabled, u.mfa_secret_enc, u.mfa_last_step, u.recovery_hashes = False, None, None, []
+    s.commit()
+    return RedirectResponse("/account", status_code=303)
 
 
 @app.post("/logout")
@@ -247,9 +388,43 @@ def logout(request: Request, token: str = Form("")):
     return RedirectResponse("/", status_code=303)
 
 
+@app.post("/account/logout-everywhere")
+def logout_everywhere(request: Request, token: str = Form(""), s=Depends(db), user=Depends(current_user)):
+    check_csrf(request, token)
+    if user:
+        u = s.get(User, user.id)
+        u.session_epoch = (u.session_epoch or 0) + 1
+        s.commit()
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
+
+
 def require_user(user=Depends(current_user)) -> User:
     if not user:
         raise HTTPException(401, "Please log in")
+    return user
+
+
+class StepUp(Exception):
+    pass
+
+
+@app.exception_handler(StepUp)
+def _step_up(request: Request, exc: StepUp):
+    return RedirectResponse(str(exc) or "/login/mfa", status_code=303)
+
+
+def require_admin(request: Request, user=Depends(current_user)) -> User:
+    """Admins need a password AND a fresh second factor (re-verified every ADMIN_MFA_MAX_AGE_H)."""
+    if not user:
+        raise HTTPException(401, "Please log in")
+    if not user.is_admin:
+        raise HTTPException(403)
+    fresh = _now() - request.session.get("mfa_at", 0) < settings.ADMIN_MFA_MAX_AGE_H * 3600
+    if not (user.mfa_enabled and fresh):
+        request.session.clear()
+        request.session.update(pending_uid=user.id, pending_at=_now(), next=request.url.path)
+        raise StepUp("/login/mfa" if user.mfa_enabled else "/mfa/setup")
     return user
 
 
@@ -260,7 +435,8 @@ def account(request: Request, s=Depends(db), user=Depends(require_user)):
     latest = {}
     for c in s.scalars(select(Consent).where(Consent.user_id == user.id).order_by(Consent.at)):
         latest[c.purpose] = c
-    return render(request, "account.html", user, watch=watch, consents=latest)
+    return render(request, "account.html", user, watch=watch, consents=latest,
+                  recovery_left=len(user.recovery_hashes or []))
 
 
 @app.post("/watch/{isin}")
@@ -288,8 +464,9 @@ def update_consent(request: Request, email_alerts: str = Form(""), token: str = 
 
 @app.get("/account/export")
 def export(s=Depends(db), user=Depends(require_user)):
-    """DPDP right to access: everything we hold about this user."""
+    """DPDP right to access: everything we hold about this user (secrets excluded)."""
     data = {"email": user.email, "name": user.name, "created_at": user.created_at.isoformat(),
+            "two_step_verification": bool(user.mfa_enabled),
             "watchlist": list(s.scalars(select(Watch.isin).where(Watch.user_id == user.id))),
             "consents": [{"purpose": c.purpose, "granted": c.granted, "notice": c.notice_version,
                           "at": c.at.isoformat()} for c in s.scalars(select(Consent).where(Consent.user_id == user.id))]}
@@ -297,12 +474,13 @@ def export(s=Depends(db), user=Depends(require_user)):
 
 
 @app.post("/account/delete")
-def delete_account(request: Request, confirm: str = Form(""), token: str = Form(""), s=Depends(db),
+def delete_account(request: Request, password: str = Form(""), token: str = Form(""), s=Depends(db),
                    user=Depends(require_user)):
-    """DPDP right to erasure: removes the account, watchlist and consent records."""
+    """DPDP right to erasure: removes the account, watchlist and consent records. Needs the password."""
     check_csrf(request, token)
-    if confirm.strip().lower() != user.email:
-        raise HTTPException(400, "Type your email to confirm deletion")
+    throttle(f"delete:{user.id}", limit=5, window=600)
+    if not sec.verify_password(password, user.password_hash):
+        raise HTTPException(400, "Password is incorrect")
     s.execute(delete(Watch).where(Watch.user_id == user.id))
     s.execute(delete(Consent).where(Consent.user_id == user.id))
     s.delete(s.get(User, user.id))
@@ -313,9 +491,7 @@ def delete_account(request: Request, confirm: str = Form(""), token: str = Form(
 
 # ------------------------------------------------------------------ admin
 @app.get("/admin", response_class=HTMLResponse)
-def admin(request: Request, s=Depends(db), user=Depends(require_user)):
-    if not user.is_admin:
-        raise HTTPException(403)
+def admin(request: Request, s=Depends(db), user=Depends(require_admin)):
     runs = s.scalars(select(AgentRun).order_by(AgentRun.started_at.desc()).limit(60)).all()
     deals = s.scalar(select(func.count(Deal.id)))
     return render(request, "admin.html", user, runs=runs, stats=counts(), deals=deals,
