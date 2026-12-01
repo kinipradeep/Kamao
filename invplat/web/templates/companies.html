@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block title %}Companies · {{ site }}{% endblock %}{% block body %}
+<h1>Companies</h1><form class="search"><input name="q" value="{{ q }}" placeholder="Name, NSE symbol, BSE code or ISIN" aria-label="Search companies"><button class="btn">Search</button></form>
+{% if q %}<table class="tbl"><thead><tr><th>Company</th><th>NSE</th><th>BSE</th><th>ISIN</th><th>Industry</th></tr></thead><tbody>
+{% for c in rows %}<tr><td><a href="/c/{{ c.nse_symbol or c.isin }}">{{ c.name }}</a></td><td>{{ c.nse_symbol or '' }}</td><td>{{ c.bse_code or '' }}</td><td class="mono">{{ c.isin }}</td><td>{{ c.industry or '' }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No match for “{{ q }}”.</td></tr>{% endfor %}</tbody></table>{% endif %}{% endblock %}

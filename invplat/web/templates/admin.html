@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block title %}Admin · {{ site }}{% endblock %}{% block body %}
+<h1>Agent health</h1><p>{{ users }} users · {{ stats.companies }} companies · {{ stats.filings }} filings · {{ stats.news }} news · {{ deals }} deals (private)</p>
+<table class="tbl"><thead><tr><th>Agent</th><th>Started</th><th>Rows</th><th>OK</th><th>Message</th></tr></thead><tbody>
+{% for r in runs %}<tr class="{{ '' if r.ok else 'bad' }}"><td>{{ r.agent }}</td><td>{{ r.started_at|ist }}</td><td>{{ r.rows }}</td><td>{{ '✓' if r.ok else '✗' }}</td><td class="small">{{ r.message or '' }}</td></tr>{% endfor %}</tbody></table>{% endblock %}

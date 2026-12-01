@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}Account · {{ site }}{% endblock %}{% block body %}
+<h1>Your account</h1>
+<div class="grid"><section><h2>Watchlist</h2><ul class="list">{% for c in watch %}<li><a href="/c/{{ c.nse_symbol or c.isin }}">{{ c.name }}</a></li>{% else %}<li class="muted">Add companies from their dossier page.</li>{% endfor %}</ul>
+<p><a href="/calendar?mine=1">Events for my watchlist →</a></p></section>
+<aside><h2>Your data</h2>
+<form method="post" action="/account/consent"><input type="hidden" name="token" value="{{ csrf }}">
+<label class="check"><input type="checkbox" name="email_alerts" value="yes" {{ 'checked' if consents.get('email_alerts') and consents['email_alerts'].granted }}> Email alerts for watchlist events</label><button class="btn ghost">Save</button></form>
+<p><a href="/account/export">Download my data (JSON)</a></p>
+<details><summary>Delete my account</summary><form method="post" action="/account/delete"><input type="hidden" name="token" value="{{ csrf }}">
+<label>Type <b>{{ user.email }}</b> to confirm<input name="confirm" required></label><button class="btn danger">Delete permanently</button></form></details>
+{% if user.is_admin %}<p><a href="/admin">Admin: agent health →</a></p>{% endif %}</aside></div>{% endblock %}

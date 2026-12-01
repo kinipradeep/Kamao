@@ -1,11 +1,17 @@
+# secrets
 .env
-data/
-backups/
+*kite_access_token*
+# runtime data (root only — research_private/data/ is code)
+/data/*
+!/data/inbox/
+/data/inbox/*
+!/data/inbox/.gitkeep
+/datastore/
+/reports/
+/inbox/
+/backups/
+# python
 __pycache__/
+.pytest_cache/
 *.db
 .venv/
-research_private/datastore/
-research_private/reports/
-research_private/inbox/*
-*kite_access_token*
-.pytest_cache/

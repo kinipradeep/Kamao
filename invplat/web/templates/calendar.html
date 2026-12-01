@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block title %}Calendar · {{ site }}{% endblock %}{% block body %}
+<h1>Corporate calendar <small class="muted">next 45 days</small></h1>
+<nav class="chips"><a href="/calendar" class="{{ 'on' if not kind }}">All</a>{% for k, v in event_label.items() %}<a href="?kind={{ k }}{{ '&mine=1' if mine }}" class="{{ 'on' if kind == k }}">{{ v }}</a>{% endfor %}
+{% if user %}<a href="?kind={{ kind }}&mine={{ 0 if mine else 1 }}" class="{{ 'on' if mine }}">My watchlist</a>{% endif %}</nav>
+<table class="tbl"><thead><tr><th>Date</th><th>Company</th><th>Event</th><th>Details</th></tr></thead><tbody>
+{% for e, co in rows %}<tr><td class="nowrap">{{ e.event_date.strftime('%a %d %b') }}</td><td>{% if co %}<a href="/c/{{ co.nse_symbol or co.isin }}">{{ co.nse_symbol or co.name }}</a>{% endif %}</td><td><span class="tag">{{ event_label.get(e.kind, e.kind) }}</span></td><td>{{ e.title }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No events in this window.</td></tr>{% endfor %}</tbody></table>{% endblock %}

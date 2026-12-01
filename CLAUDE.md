@@ -1,0 +1,26 @@
+# Kamao: working rules
+
+Research platform for Indian listed companies (NSE/BSE). The public site shows facts from exchange
+disclosures; the owner's private research (Kite data, scoring, prediction engine) never reaches it.
+
+## Compliance rules (do not relax without the owner saying so explicitly)
+- We are NOT a SEBI-registered RA/IA. Public pages, AI summaries and emails must never contain buy/sell/hold
+  calls, price targets, "undervalued", rankings of stocks to own, performance claims or testimonials.
+  `tests/test_e2e.py::test_no_advice_language_in_templates` enforces this; extend it, never weaken it.
+- Kite Connect data is personal-use only: nothing from `research_private/` or Kite may be rendered by `invplat/web`.
+- Prices on the public site only behind `SHOW_PRICES` (needs a licensed data vendor).
+  Value verdicts / predictions only behind `SHOW_RESEARCH_VERDICTS` (needs SEBI RA registration + disclosures).
+- Exchange/web fetching goes through `invplat/fetch.py` (robots.txt, per-host rate limit, identifying UA).
+  Prefer licensed feeds (`VendorSource`). News: store headline + link only, never article bodies.
+- Screener/StockEdge/ET exports are third-party data: private research only, never on the public site.
+- Personal data (DPDP Act 2023): collect the minimum, log consent with notice version, keep export + delete working.
+
+## Layout
+- `invplat/db.py` schema (ISIN = company key; facts keep `source_url`, `fetched_at`)
+- `invplat/agents/*` one module per agent, each idempotent and recording an `AgentRun`
+- `invplat/web/` FastAPI + Jinja templates; `invplat/cli.py` agents + scheduler
+- `research_private/` owner's stock agent (Kite, Graham/Piotroski/Buffett, walk-forward prediction)
+
+## Dev
+- `pip install -r requirements.txt && python -m pytest -q tests` (SQLite); prod is Postgres via docker compose.
+- Add a test for every new agent using sample data; never hit live exchange sites in tests.

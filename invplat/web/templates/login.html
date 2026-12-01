@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block title %}Log in · {{ site }}{% endblock %}{% block body %}
+<section class="card narrow"><h1>Log in</h1>{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/login"><input type="hidden" name="token" value="{{ csrf }}">
+<label>Email<input name="email" type="email" required autocomplete="email"></label>
+<label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+<button class="btn wide">Log in</button></form><p class="small">New here? <a href="/signup">Create a free account</a></p></section>{% endblock %}
