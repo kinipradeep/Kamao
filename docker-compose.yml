@@ -42,7 +42,7 @@ services:
     command: python -m research_private.kite serve
     network_mode: host
     env_file: .env.private
-    environment: {PRIVATE_DATA_DIR: /private, PRIVATE_HOST: 127.0.0.1}
+    environment: {PRIVATE_DATA_DIR: /private}      # PRIVATE_HOST comes from .env.private (127.0.0.1, or 0.0.0.0 with Tailscale)
     volumes: [privatedata:/private, ./inbox:/app/inbox]
 
   research-scheduler:

@@ -25,8 +25,10 @@ jobs:
           pip install pip-audit
           pip-audit -r requirements.txt --progress-spinner off \
             --ignore-vuln PYSEC-2020-25 --ignore-vuln PYSEC-2026-4027
+      - name: Shell scripts (shellcheck)
+        run: pip install shellcheck-py && shellcheck -S warning deploy/*.sh ops/*.sh
       - name: Research module demo (synthetic data)
         run: python -m research_private.agent demo
       - name: No secrets or runtime data committed
         run: |
-          ! git ls-files | grep -E '(^|/)\.env(\.private)?$|kite_access_token|\.db$|^private_data/|^data/(pdfs|inbox/[^.])'
+          ! git ls-files | grep -E '(^|/)\.env(\.private)?$|(^|/)kamao\.env$|kite_access_token|\.db$|^private_data/|^data/(pdfs|inbox/[^.])'

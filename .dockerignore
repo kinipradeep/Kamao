@@ -1,0 +1,17 @@
+# Never bake secrets or runtime data into images
+.env
+.env.*
+!.env.example
+!.env.private.example
+kamao.env
+backups/
+data/
+private_data/
+datastore/
+reports/
+inbox/
+.git/
+.github/
+**/__pycache__/
+.pytest_cache/
+*.db
