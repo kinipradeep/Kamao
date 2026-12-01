@@ -15,7 +15,30 @@ for p in (DATA, PDF_DIR, INBOX):
     p.mkdir(parents=True, exist_ok=True)
 
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DATA / 'dev.db'}")
+ENV = os.getenv("ENV", "dev")                     # "prod" in docker compose
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-change-me")
+MFA_KEY = os.getenv("MFA_KEY", "")                 # Fernet key for TOTP secrets at rest
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1" if ENV == "prod" else "0") == "1"
+ADMIN_MFA_MAX_AGE_H = int(os.getenv("ADMIN_MFA_MAX_AGE_H", "12"))   # re-verify MFA for /admin after this
+ATTACHMENT_HOSTS = {h.strip() for h in os.getenv(
+    "ATTACHMENT_HOSTS", "nsearchives.nseindia.com,archives.nseindia.com,www.nseindia.com,www.bseindia.com"
+).split(",") if h.strip()}
+MAX_ATTACHMENT_MB = int(os.getenv("MAX_ATTACHMENT_MB", "20"))
+
+
+def check_production_config():
+    """Refuse to boot in prod with unsafe defaults."""
+    if ENV != "prod":
+        return
+    problems = []
+    if SECRET_KEY in ("", "dev-only-change-me") or len(SECRET_KEY) < 32:
+        problems.append("SECRET_KEY must be set to 32+ random characters")
+    if not MFA_KEY:
+        problems.append("MFA_KEY must be set (Fernet key)")
+    if not COOKIE_SECURE:
+        problems.append("COOKIE_SECURE must be 1 behind HTTPS")
+    if problems:
+        raise RuntimeError("Unsafe production config: " + "; ".join(problems))
 SITE_NAME = os.getenv("SITE_NAME", "FilingLens")          # placeholder brand
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 DIGEST_MODEL = os.getenv("DIGEST_MODEL", "claude-haiku-5-5")

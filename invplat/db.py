@@ -146,6 +146,19 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    mfa_secret_enc: Mapped[str | None] = mapped_column(Text)          # Fernet-encrypted TOTP secret
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer)         # replay protection
+    recovery_hashes: Mapped[list] = mapped_column(JSON, default=list)  # HMAC-SHA256 of one-time codes
+    session_epoch: Mapped[int] = mapped_column(Integer, default=0)     # bump to revoke all sessions
+
+
+class AuthAttempt(Base):
+    """Login / MFA attempt log for throttling (shared across web workers)."""
+    __tablename__ = "auth_attempts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(255), index=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Consent(Base):
@@ -177,8 +190,20 @@ class AgentRun(Base):
     message: Mapped[str | None] = mapped_column(Text)
 
 
+_NEW_USER_COLUMNS = {   # columns added after Phase 1; added in place on existing databases
+    "mfa_enabled": "BOOLEAN DEFAULT FALSE", "mfa_secret_enc": "TEXT", "mfa_last_step": "INTEGER",
+    "recovery_hashes": "JSON", "session_epoch": "INTEGER DEFAULT 0",
+}
+
+
 def init_db():
+    from sqlalchemy import inspect, text
     Base.metadata.create_all(engine)
+    have = {c["name"] for c in inspect(engine).get_columns("users")}
+    with engine.begin() as conn:
+        for col, ddl in _NEW_USER_COLUMNS.items():
+            if col not in have:
+                conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
 
 
 def isin_for_symbol(s, symbol: str | None) -> str | None:

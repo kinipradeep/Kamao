@@ -12,13 +12,15 @@ services:
   web:
     build: .
     restart: unless-stopped
-    command: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers
+    command: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips='*'
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://invplat:${POSTGRES_PASSWORD}@db/invplat
       DATA_DIR: /data
+      ENV: prod
     volumes: [appdata:/data]
     depends_on: {db: {condition: service_healthy}}
+    # not published: only Caddy can reach it, which is why trusting forwarded headers is safe
 
   worker:
     build: .

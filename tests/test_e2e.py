@@ -117,7 +117,10 @@ def test_site_flow():
     data = c.get("/account/export").json()
     assert data["watchlist"] == ["INE467B01029"] and data["consents"][0]["purpose"] == "account"
     assert c.post("/signup", data={"email": "x@y.in", "password": "x" * 12}).status_code == 400   # CSRF
-    r = c.post("/account/delete", data={"confirm": "kini@example.in", "token": _token(c, "/account")},
+    r = c.post("/account/delete", data={"password": "wrong password", "token": _token(c, "/account")},
+               follow_redirects=False)
+    assert r.status_code == 400                                     # deletion needs the password
+    r = c.post("/account/delete", data={"password": "correct horse 42", "token": _token(c, "/account")},
                follow_redirects=False)
     assert r.status_code == 303
     assert c.post("/login", data={"email": "kini@example.in", "password": "correct horse 42",

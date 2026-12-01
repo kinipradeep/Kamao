@@ -33,11 +33,15 @@ docker compose exec web python -m invplat.cli filings --days 30
 docker compose exec web python -m invplat.cli news
 # sign up on the site, then:
 docker compose exec web python -m invplat.cli make-admin you@yourdomain.in
+# next sign-in: scan the QR code with an authenticator app (two-step verification is mandatory for admins)
 crontab -e   # 15 2 * * * /opt/invplat/ops/backup.sh
 ```
 The `worker` container then runs everything on schedule (IST): filings every 15 min, news every 10 min, digests twice an hour, company master and deals daily. Caddy handles HTTPS automatically.
 
 Firewall: `ufw allow 22,80,443/tcp && ufw enable`. Postgres is not exposed outside Docker.
+
+## Admin sign-in (MFA)
+Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On first sign-in after `make-admin`, you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
 
 ## Data sources: what to check on day one
 * **Exchange endpoints change without notice, and the exchanges may block bots.** Watch `/admin` (agent health). If `filings` shows errors, drop exports into `data/inbox/announcements_*.json|csv`, or plug in a licensed feed in `VendorSource` (filings.py). For production, the licensed feed is the right answer.

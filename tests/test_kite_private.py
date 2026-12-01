@@ -10,7 +10,7 @@ from cryptography.fernet import Fernet
 TMP = Path(tempfile.mkdtemp())
 os.environ.update(PRIVATE_DATA_DIR=str(TMP), PRIVATE_DATABASE_URL=f"sqlite:///{TMP / 'p.db'}",
                   KITE_API_KEY="k", KITE_API_SECRET="s", KITE_TOKEN_KEY=Fernet.generate_key().decode(),
-                  PRIVATE_USER="kini", PRIVATE_PASSWORD="pw-123456")
+                  PRIVATE_USER="kini", PRIVATE_PASSWORD="pw-123456", KAMAO_TESTING="1")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -143,8 +143,16 @@ def test_private_dashboard_needs_auth_and_logs_in(fake):
     c = TestClient(app)
     assert c.get("/").status_code == 401
     assert c.get("/", auth=("kini", "wrong")).status_code == 401
+    # login CSRF: a callback we didn't start is refused
     r = c.get("/kite/callback?request_token=rt-ok&status=success", auth=("kini", "pw-123456"))
+    assert "AB1234" not in r.text and "wasn't started here" in r.text
+    start = c.get("/kite/login", auth=("kini", "pw-123456"), follow_redirects=False)
+    from urllib.parse import parse_qs, unquote, urlparse
+    state = parse_qs(unquote(parse_qs(urlparse(start.headers["location"]).query)["redirect_params"][0]))["state"][0]
+    r = c.get(f"/kite/callback?request_token=rt-ok&status=success&state={state}", auth=("kini", "pw-123456"))
     assert "AB1234" in r.text
+    r = c.get(f"/kite/callback?request_token=rt-ok&status=success&state={state}", auth=("kini", "pw-123456"))
+    assert "wasn't started here" in r.text                         # state is one-time
     home = c.get("/", auth=("kini", "pw-123456")).text
     assert "logged in as <b>AB1234</b>" in home and "Holdings" in home
     assert c.post("/sync", data={"csrf": "bad"}, auth=("kini", "pw-123456")).status_code == 400

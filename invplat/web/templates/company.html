@@ -15,5 +15,5 @@
 {% for r in fin_rows %}<tr><th>{{ r.replace('_',' ')|capitalize }}</th>{% for y in fin_years %}<td>{{ fin[r].get(y)|cr }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></section>{% endif %}
 {% endif %}
 <section><h2>Filings</h2><ul class="list">{% for f, sm in filings %}{% set co = None %}{% include "_filing.html" %}{% else %}<li class="muted">No filings captured yet.</li>{% endfor %}</ul></section>
-{% if full and news %}<section><h2>In the news</h2><ul class="list news">{% for n in news %}<li><a href="{{ n.url }}" rel="nofollow noopener" target="_blank">{{ n.title }}</a><small>{{ n.source }} · {{ n.published_at|ist }}</small></li>{% endfor %}</ul></section>{% endif %}
+{% if full and news %}<section><h2>In the news</h2><ul class="list news">{% for n in news %}<li><a href="{{ n.url|safe_url or '#' }}" rel="nofollow noopener" target="_blank">{{ n.title }}</a><small>{{ n.source }} · {{ n.published_at|ist }}</small></li>{% endfor %}</ul></section>{% endif %}
 {% endblock %}

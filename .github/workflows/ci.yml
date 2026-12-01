@@ -16,6 +16,15 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Tests (agents, site, DPDP flows, advice-wording linter)
         run: python -m pytest -q tests
+      - name: Static security scan (bandit, medium+)
+        run: pip install bandit && bandit -q -r invplat research_private -ll
+      - name: Dependency vulnerabilities (pip-audit)
+        # Accepted: kiteconnect hard-pins autobahn 19.11.2. Both advisories affect WebSocket *servers*
+        # (redirect header injection; compressed-frame size limit). We only use the client, to Zerodha.
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --progress-spinner off \
+            --ignore-vuln PYSEC-2020-25 --ignore-vuln PYSEC-2026-4027
       - name: Research module demo (synthetic data)
         run: python -m research_private.agent demo
       - name: No secrets or runtime data committed
