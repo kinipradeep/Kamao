@@ -1,0 +1,11 @@
+.env
+data/
+backups/
+__pycache__/
+*.db
+.venv/
+research_private/datastore/
+research_private/reports/
+research_private/inbox/*
+*kite_access_token*
+.pytest_cache/
