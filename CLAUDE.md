@@ -19,7 +19,10 @@ disclosures; the owner's private research (Kite data, scoring, prediction engine
 - `invplat/db.py` schema (ISIN = company key; facts keep `source_url`, `fetched_at`)
 - `invplat/agents/*` one module per agent, each idempotent and recording an `AgentRun`
 - `invplat/web/` FastAPI + Jinja templates; `invplat/cli.py` agents + scheduler
-- `research_private/` owner's stock agent (Kite, Graham/Piotroski/Buffett, walk-forward prediction)
+- `research_private/` owner's stock agent (Graham/Piotroski/Buffett, walk-forward prediction)
+- `research_private/kite/` Kite Connect: daily manual login (never automate credentials/TOTP), encrypted token,
+  private DB (`PRIVATE_DATABASE_URL`), read-only unless `KITE_ALLOW_ORDERS=1`, dashboard on 127.0.0.1 only.
+  `tests/test_kite_private.py` asserts invplat/ never imports research_private or kiteconnect — keep it passing.
 
 ## Dev
 - `pip install -r requirements.txt && python -m pytest -q tests` (SQLite); prod is Postgres via docker compose.

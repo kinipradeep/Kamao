@@ -54,3 +54,25 @@ pip install -r requirements.txt
 python -m pytest -q tests
 uvicorn invplat.web.app:app --reload     # SQLite in data/dev.db
 ```
+
+## Kite Connect: private research (personal use only)
+Zerodha doesn't allow Kite data to be shown to anyone else, so this runs as a separate private service. It has its own database, listens on the VM's `127.0.0.1` only, and the public site can't reach it (a test enforces this).
+
+**One-time setup**
+1. Subscribe to the **paid** Kite Connect plan (₹500/month): it includes live WebSocket prices and historical candles. The free Personal plan has no market data.
+2. In the Kite developer console, set the redirect URL to `http://127.0.0.1:8765/kite/callback`.
+3. `cp .env.private.example .env.private` and fill in the API key and secret, a generated `KITE_TOKEN_KEY` and a dashboard password.
+4. `docker compose up -d --build research research-scheduler`
+
+**Every trading morning (about 30 seconds)**
+```bash
+ssh -L 8765:127.0.0.1:8765 you@your-vm      # from your laptop
+# open http://127.0.0.1:8765 -> "Log in to Zerodha" -> Zerodha login + TOTP -> back on the dashboard
+```
+Exchange rules require this manual login once a day; the session expires at 06:00 IST. Once you've logged in, the scheduler streams live prices for your watchlist and holdings from 09:10 to 15:35. At 16:15 it syncs instruments, candles and a portfolio snapshot.
+
+**What you get:** holdings with P&L, portfolio weights and the value score (from Screener exports in `inbox/`); a live watchlist with price alerts (`private_data/alerts.json`); and the walk-forward model ranking at `/predictions`.
+
+**CLI:** `python -m research_private.kite login | status | sync-instruments | sync-history TCS INFY | snapshot | stream | daily`
+
+**Read-only by default.** Order methods are blocked. Placing API orders also needs your static IP registered on the Kite developer console (SEBI/NSE rule since 1 April 2026).

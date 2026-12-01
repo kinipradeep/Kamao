@@ -20,4 +20,4 @@ jobs:
         run: python -m research_private.agent demo
       - name: No secrets or runtime data committed
         run: |
-          ! git ls-files | grep -E '(^|/)\.env$|kite_access_token|\.db$|^data/(pdfs|inbox/[^.])'
+          ! git ls-files | grep -E '(^|/)\.env(\.private)?$|kite_access_token|\.db$|^private_data/|^data/(pdfs|inbox/[^.])'
