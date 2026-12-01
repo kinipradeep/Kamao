@@ -11,7 +11,7 @@ import json
 import logging
 import pandas as pd
 from sqlalchemy import select
-from . import llm, sentiment
+from . import bot, llm, sentiment
 from .kite import settings as ksettings
 from .predict import overlay, tracker, v2
 
@@ -73,7 +73,7 @@ def run(use_llm: bool = True, horizons=(5, 20), sync_prices: bool = True) -> dic
         latest = panel[panel.date == panel.date.max()]
         h = horizons[-1]
         views = overlay.run(preds, latest, headlines_for(preds.symbol.tolist()), providers, h=h,
-                            always=ksettings.WATCHLIST)
+                            always=ksettings.WATCHLIST, lessons=bot.recent_lessons())
         for pid, df in views.items():
             if not df.empty:
                 tracker.log(df, f"llm:{pid}", as_of, (h,), dict(zip(df.symbol, df.rationale)))
@@ -90,7 +90,38 @@ def run(use_llm: bool = True, horizons=(5, 20), sync_prices: bool = True) -> dic
         "weights": tracker.blend_weights(h),
     }
     RESULTS.write_text(json.dumps(payload, default=str))
+    payload["ideas"] = run_bot(payload, prices, use_llm)
     return payload
+
+
+def run_bot(payload: dict, prices: dict, use_llm: bool) -> dict:
+    """Score matured ideas, reward the strategies, write post-mortems, then propose today's ideas
+    sized for the admin's account (the admin still chooses what and how much to trade)."""
+    closed = bot.outcomes(prices)
+    weights = bot.learn(closed) if closed else bot.arm_weights()
+    lessons = 0
+    if use_llm and closed:
+        provs = llm.configured("SENTIMENT_PROVIDER", "anthropic")
+        lessons = bot.write_lessons(closed, provs[0] if provs else None, headlines_for)
+    equity, risk_pct, max_value, held = _admin_sizing()
+    ideas = bot.propose(payload, prices, equity, risk_pct, max_value, held)
+    return {"closed": len(closed), "lessons": lessons, "proposed": len(ideas), "weights": weights,
+            "threshold": bot.threshold()}
+
+
+def _admin_sizing():
+    from sqlalchemy import select as sel
+    from .kite import sync
+    from .kite.store import KiteAccount, PrivateUser, Session as PS
+    with PS() as s:
+        admin = s.scalar(sel(PrivateUser).where(PrivateUser.role == "admin"))
+        acct = s.scalar(sel(KiteAccount).where(KiteAccount.owner_id == admin.id)) if admin else None
+    acct_id = acct.id if acct else None
+    margins, _ = sync.latest_snapshot("margins", acct_id)
+    equity = float(((margins or {}).get("equity") or {}).get("net") or 0)
+    hold = sync.holdings_frame(acct_id)
+    held = set(hold.tradingsymbol) if not hold.empty else set()
+    return equity, (acct.risk_per_trade_pct if acct else 1.0), (acct.max_order_value if acct else 1e5), held
 
 
 def load_latest() -> dict | None:

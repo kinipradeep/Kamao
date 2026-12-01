@@ -109,6 +109,28 @@ LLMs can't be back-tested honestly (they've read the future of past dates), so e
 | 18:40 | Claude-in-Chrome capture of your logged-in sites (runs on your computer) |
 | 19:30 | Forecasts and the scoreboard update |
 
+**Holdings review** (`/review`): every holding gets a score from 0 to 100: 40% fundamentals (the Screener composite, or the daily capture's ratios), 35% technicals (trend vs the 50- and 200-day averages, 6-month strength vs NIFTY, RSI, drawdown, volatility) and 25% the 20-day forecast. It then gets **HOLD / REVIEW / SELL** with the reasons listed. SELL needs a hard trigger:
+- weak fundamentals and a weak trend together;
+- P(up) under 40% while below the 200-day average, with negative news;
+- an auditor or pledge filing.
+
+Positions over 20% of the portfolio are flagged for concentration.
+
+**Trade-ideas bot** (`/ideas`): after the 19:30 run it proposes up to 8 ideas, each with:
+- probability;
+- expected move;
+- entry, stop and target (reward:risk at least 1.5);
+- a suggested size from your risk per trade.
+
+**You choose which and how much.** Confirming a buy also places a GTT that sells automatically at the target or the stop. If Zerodha rejects the GTT (for example, shares not yet in demat), it's retried at 09:20.
+
+**Learning** (`/learning`): every idea, traded or skipped, is followed to its target, stop or the 20-day time exit, and scored in R-multiples (return ÷ risk). From those scores:
+- Strategies that earn R gain weight and losing ones lose it, by at most ±25% per step, within 0.25× to 4×.
+- The probability threshold is re-chosen from realised results.
+- An AI post-mortem is written for each closed idea and fed into future AI views.
+
+Learning never touches your limits, sizes or the confirm step.
+
 **Daily browser capture:** a scheduled Claude session uses your Chrome (your own Screener and other logins) to collect key ratios for your watchlist, your saved screens' results and tomorrow's events. It saves `Kamao/browser-captures/YYYY-MM-DD.json` to Google Drive. Sync that folder to the VM with `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures`. Screener's terms limit automated use, so the capture is kept small (one visit per page, your watchlist only) and stays in your private research.
 
 **CLI:** `python -m research_private.kite create-admin | login | status | sync-history | snapshot | stream | daily | research [--no-llm] | serve | schedule`

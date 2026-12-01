@@ -27,6 +27,9 @@ disclosures; the owner's private research (Kite data, scoring, prediction engine
   parent) because all accounts share the VM's static IP. Never relax `accounts.FAMILY_RELATIONS`. TOTP is mandatory.
   Each person trades only their own account (`trading.py`): preview -> one-tap confirm, never auto-execute
   unless the owner explicitly asks. Keep orders well under 10/second.
+- Bot (`bot.py`) only PROPOSES ideas; the person picks symbol and quantity and confirms. Automatic selling happens
+  only through the GTT target/stop attached to a confirmed buy. Learning (arm weights, threshold, lessons) must
+  never change risk limits, position sizes or the confirm step. Skipped ideas are scored too.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
   model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).
 

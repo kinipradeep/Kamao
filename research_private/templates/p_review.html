@@ -1,0 +1,11 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>Holdings review</h2>
+<p class="muted">Score = 40% fundamentals + 35% technicals + 25% the 20-day forecast. SELL needs a hard trigger (weak fundamentals and trend together, a poor forecast below trend with negative news, or an auditor or pledge filing). These are model outputs for your own decision.</p>
+<table><tr><th>Stock</th><th>Action</th><th>Score</th><th>Fund.</th><th>Tech.</th><th>P(up) 20d</th><th>Weight</th><th>P&amp;L</th><th style="text-align:left">Why</th><th></th></tr>
+{% for r in rows %}<tr><td><b>{{ r.symbol }}</b></td>
+<td class="{{ 'neg' if r.action == 'SELL' else 'pos' if r.action == 'HOLD' }}"><b>{{ r.action }}</b></td>
+<td>{{ r.score if r.score is not none else '—' }}</td><td>{{ r.fundamental if r.fundamental is not none else '—' }}</td><td>{{ r.technical if r.technical is not none else '—' }}</td>
+<td>{{ '%.0f%%'|format(r.p_up_20d * 100) if r.p_up_20d is not none else '—' }}</td><td>{{ '%.0f'|format(r.weight_pct) }}%</td>
+<td class="{{ 'pos' if (r.pnl_pct or 0) >= 0 else 'neg' }}">{{ '%+.1f'|format(r.pnl_pct or 0) }}%</td>
+<td style="text-align:left"><ul style="margin:0;padding-left:16px">{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul></td>
+<td>{% if r.action != 'HOLD' %}<a href="/trade?symbol={{ r.symbol|urlencode }}&side=SELL&price={{ '%.2f'|format(r.last_price) }}&source=review">Sell ticket</a>{% endif %}</td></tr>
+{% else %}<tr><td colspan="10" class="muted">No holdings snapshot yet — connect Zerodha on the home page and tap "Refresh my portfolio".</td></tr>{% endfor %}</table></div>{% endblock %}

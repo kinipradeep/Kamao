@@ -21,13 +21,17 @@ News/filing sentiment (decayed, -1..1): {sent:+.2f}.
 Recent headlines and filings (newest first):
 {items}
 
+Lessons from our own past trade ideas (learn from these mistakes and successes):
+{lessons}
+
 Give your own view for the next {h} trading days:
 {{"p_up": 0.0-1.0, "expected_pct": number, "rationale": "<=40 words", "key_risks": ["...", "..."]}}"""
 
 
-def view(provider: llm.Provider, row: dict, items: list[str], h: int) -> dict | None:
+def view(provider: llm.Provider, row: dict, items: list[str], h: int, lessons: list[str] | None = None) -> dict | None:
     try:
         out = provider.complete_json(SYSTEM, PROMPT.format(h=h, items="\n".join(f"- {x}" for x in items[:12]) or "- none",
+                                                           lessons="\n".join(f"- {x}" for x in (lessons or [])) or "- none yet",
                                                            **row), max_tokens=500)
         p = float(np.clip(float(out["p_up"]), 0.02, 0.98))
         return {"p_up": p, "expected_pct": float(out.get("expected_pct", 0.0)),
@@ -39,7 +43,8 @@ def view(provider: llm.Provider, row: dict, items: list[str], h: int) -> dict | 
 
 
 def run(preds: pd.DataFrame, features: pd.DataFrame, headlines: dict[str, list[str]],
-        providers: list[llm.Provider], h: int = 20, top_n: int = 15, always: list[str] | None = None) -> dict:
+        providers: list[llm.Provider], h: int = 20, top_n: int = 15, always: list[str] | None = None,
+        lessons: list[str] | None = None) -> dict:
     """Returns {provider_id: DataFrame[symbol, p_up_{h}d, exp_pct_{h}d, close, rationale]}"""
     chosen = list(dict.fromkeys((always or []) + preds.reindex(
         (preds[f"p_up_{h}d"] - 0.5).abs().sort_values(ascending=False).index).symbol.head(top_n).tolist()))
@@ -56,7 +61,7 @@ def run(preds: pd.DataFrame, features: pd.DataFrame, headlines: dict[str, list[s
                    "lo": pr[f"low_pct_{h}d"], "hi": pr[f"high_pct_{h}d"], "r5": f.ret_5 * 100,
                    "r20": f.ret_20 * 100, "r60": f.ret_60 * 100, "rsi": f.rsi_14, "d52": f.dist_52wh * 100,
                    "sent": f.get("sent", 0.0)}
-            v = view(prov, row, headlines.get(sym, []), h)
+            v = view(prov, row, headlines.get(sym, []), h, lessons)
             if v:
                 rows.append({"symbol": sym, f"p_up_{h}d": v["p_up"], f"exp_pct_{h}d": v["expected_pct"],
                              "close": pr.close, "rationale": v["rationale"] + (" Risks: " + "; ".join(v["key_risks"])

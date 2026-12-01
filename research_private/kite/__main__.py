@@ -95,7 +95,12 @@ def schedule():
         out = research(use_llm=True, sync_prices=auth.status()["logged_in"])
         logging.info("research: %d predictions as of %s", len(out["predictions"]), out["as_of"])
 
+    def exits_job():
+        from ..bot import ensure_exits
+        logging.info("exits: %s", ensure_exits())
+
     sch.add_job(sentiment_job, "cron", minute=20, hour="7-22")
+    sch.add_job(exits_job, "cron", day_of_week="mon-fri", hour=9, minute=20)
     sch.add_job(research_job, "cron", day_of_week="mon-fri", hour=19, minute=30)
     logging.info("private scheduler started")
     sch.start()

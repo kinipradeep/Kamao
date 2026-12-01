@@ -1,0 +1,9 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card"><h2>How the bot is learning</h2><p class="muted">Each closed idea earns its strategy a reward equal to its R-multiple (return ÷ risk taken). Winning strategies gain weight and losing ones lose it, by at most 25% per step, within 0.25×–4×. The probability threshold is re-chosen from realised results, shrunk towards caution until there's enough history. Learning never changes your risk limits, sizes or the confirm step.</p>
+<p>Threshold now: <b>{{ '%.0f%%'|format(stats.threshold * 100) }}</b> · closed ideas: {{ stats.closed }}</p>
+<table><tr><th>Strategy</th><th>Weight</th><th>Ideas closed</th><th>Wins</th><th>Avg R</th></tr>
+{% for a in arms %}<tr><td>{{ a.arm }}</td><td><b>{{ '%.2f'|format(a.weight) }}×</b></td><td>{{ a.n }}</td><td>{{ a.wins }}</td><td>{{ '%+.2f'|format(a.total_r / a.n if a.n else 0) }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No closed ideas yet — weights start at 1×.</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>Lessons (post-mortems fed into future AI views)</h3><table><tr><th>When</th><th>Kind</th><th>Tag</th><th style="text-align:left">Lesson</th></tr>
+{% for l in lessons %}<tr><td>{{ l.created_at.strftime('%d %b') }}</td><td class="{{ 'pos' if l.kind == 'win' else 'neg' }}">{{ l.kind }}</td><td>{{ l.tag }}</td><td style="text-align:left">{{ l.text }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">None yet.</td></tr>{% endfor %}</table></div>{% endblock %}

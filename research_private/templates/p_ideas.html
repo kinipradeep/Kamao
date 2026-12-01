@@ -1,0 +1,16 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card"><h2>Trade ideas</h2><p class="muted">The bot proposes; you choose which and how much. Confirming a buy also places a GTT that sells automatically at the target (or the stop). Current threshold: P(up 20d) ≥ {{ '%.0f%%'|format(stats.threshold * 100) }} (learned from results).</p>
+<table><tr><th>Date</th><th>Stock</th><th>P(up)</th><th>Exp.</th><th>Entry</th><th>Stop</th><th>Target</th><th>Suggested qty</th><th style="text-align:left">Why</th><th></th></tr>
+{% for i in open_ %}<tr><td>{{ i.made_on }}</td><td><b>{{ i.symbol }}</b></td><td>{{ '%.0f%%'|format(i.p_up * 100) }}</td><td>{{ '%+.1f'|format(i.exp_pct) }}%</td>
+<td>{{ i.entry }}</td><td>{{ i.stop }}</td><td>{{ i.target }}</td><td>{{ i.qty_suggested or '—' }}</td><td style="text-align:left" class="muted">{{ i.reasons|join('; ') }}</td>
+<td><a class="btn" href="/trade?symbol={{ i.symbol|urlencode }}&side=BUY&price={{ i.entry }}&stop={{ i.stop }}&target={{ i.target }}&source=idea:{{ i.id }}">Choose qty &amp; buy</a>
+<form method="post" action="/ideas/{{ i.id }}/skip" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Skip</button></form></td></tr>
+{% else %}<tr><td colspan="10" class="muted">No open ideas. They're generated after the 19:30 forecast run.</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>Open positions from ideas</h3><table><tr><th>Stock</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit order</th></tr>
+{% for i in live %}<tr><td>{{ i.symbol }}</td><td>{{ i.taken_qty }}</td><td>{{ i.entry }}</td><td>{{ i.stop }}</td><td>{{ i.target }}</td><td>{{ 'GTT ' ~ i.gtt_id if i.gtt_id else 'pending — retried 09:20 IST' }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">None.</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>Results <span class="muted">(skipped ideas are scored too, so the bot learns from everything it suggested)</span></h3>
+<p>Closed: {{ stats.closed }} · win rate {{ '%.0f%%'|format((stats.all_win_rate or 0) * 100) }} · avg {{ '%+.2f'|format(stats.all_avg_r or 0) }}R{% if stats.taken_closed %} · your trades: {{ stats.taken_closed }}, {{ '%.0f%%'|format((stats.taken_win_rate or 0) * 100) }} wins, {{ '%+.2f'|format(stats.taken_avg_r or 0) }}R{% endif %}</p>
+<table><tr><th>Closed</th><th>Stock</th><th>Status</th><th>Outcome</th><th>Return</th><th>R</th></tr>
+{% for i in done %}<tr><td>{{ i.closed_on }}</td><td>{{ i.symbol }}</td><td>{{ 'traded' if i.status == 'closed' else 'skipped' }}</td><td>{{ i.outcome }}</td>
+<td class="{{ 'pos' if i.ret > 0 else 'neg' }}">{{ '%+.1f%%'|format(i.ret * 100) }}</td><td>{{ '%+.2f'|format(i.r_multiple) }}</td></tr>{% else %}<tr><td colspan="6" class="muted">Nothing closed yet.</td></tr>{% endfor %}</table></div>{% endblock %}
