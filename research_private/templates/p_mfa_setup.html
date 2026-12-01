@@ -1,0 +1,6 @@
+{% extends "p_base.html" %}{% block body %}<div class="card narrow"><h2>Set up your authenticator</h2>
+<p>Two-step sign-in is required for everyone here, because this app can place orders.</p>
+<img src="{{ qr }}" alt="QR code for your authenticator app" width="200" height="200"><p class="muted">Key: <code>{{ secret }}</code></p>
+<form method="post" action="/mfa/setup"><input type="hidden" name="token" value="{{ csrf }}">
+<label>Code from the app<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="8"></label>
+<button class="btn">Turn on and continue</button></form></div>{% endblock %}

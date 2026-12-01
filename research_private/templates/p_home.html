@@ -1,0 +1,13 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card">{% if st.no_account %}<p class="warn">No Zerodha account is linked to you yet. {% if me.role == 'admin' %}Link it under <a href="/admin">Family &amp; limits</a>.{% else %}Ask the admin to link it.{% endif %}</p>
+{% elif st.logged_in %}<p class="ok">Zerodha connected as <b>{{ st.user_id }}</b> until {{ st.expires_at }}.</p>
+<form method="post" action="/sync" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Refresh my portfolio</button></form>
+<form method="post" action="/kite/logout" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Disconnect Zerodha</button></form>
+{% else %}<p>Zerodha isn't connected today (sessions end at 06:00 IST).</p><a class="btn" href="/kite/login">Log in to Zerodha</a>{% endif %}
+{% if acct %}<p class="muted">Trading: {{ 'on' if (acct.trading_enabled and allow_orders) else 'off' }} · Max order ₹{{ '{:,.0f}'.format(acct.max_order_value) }} · {{ acct.max_orders_per_day }} orders/day · Risk per trade {{ acct.risk_per_trade_pct }}%</p>{% endif %}</div>
+{% if summary %}<div class="card"><div class="row"><div>Invested<div class="big">₹{{ '{:,.0f}'.format(summary.invested) }}</div></div><div>Value<div class="big">₹{{ '{:,.0f}'.format(summary.value) }}</div></div>
+<div>P&amp;L<div class="big {{ 'pos' if summary.pnl >= 0 else 'neg' }}">₹{{ '{:,.0f}'.format(summary.pnl) }} ({{ '%.2f'|format(summary.pnl_pct) }}%)</div></div></div></div>{% endif %}
+<div class="card"><h3>Holdings</h3><table><tr><th>Stock</th><th>Qty</th><th>Avg</th><th>LTP</th><th>Value</th><th>P&amp;L %</th><th>Weight</th><th></th></tr>
+{% for h in holdings %}<tr><td>{{ h.tradingsymbol }}</td><td>{{ h.qty|int }}</td><td>{{ '%.2f'|format(h.average_price) }}</td><td>{{ '%.2f'|format(h.last_price) }}</td>
+<td>{{ '{:,.0f}'.format(h.value) }}</td><td class="{{ 'pos' if h.pnl_pct >= 0 else 'neg' }}">{{ '%.2f'|format(h.pnl_pct) }}%</td><td>{{ '%.1f'|format(h.weight_pct) }}%</td>
+<td><a href="/trade?symbol={{ h.tradingsymbol|urlencode }}&side=SELL">Sell</a></td></tr>{% else %}<tr><td colspan="8" class="muted">No holdings snapshot yet — connect Zerodha and refresh.</td></tr>{% endfor %}</table></div>{% endblock %}

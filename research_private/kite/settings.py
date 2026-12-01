@@ -22,8 +22,13 @@ KITE_ALLOW_ORDERS = os.getenv("KITE_ALLOW_ORDERS", "0") == "1"
 # Private dashboard (bind to localhost; reach it over an SSH tunnel)
 PRIVATE_HOST = os.getenv("PRIVATE_HOST", "127.0.0.1")
 PRIVATE_PORT = int(os.getenv("PRIVATE_PORT", "8765"))
-PRIVATE_USER = os.getenv("PRIVATE_USER", "kini")
-PRIVATE_PASSWORD = os.getenv("PRIVATE_PASSWORD", "")
+PRIVATE_SECRET_KEY = os.getenv("PRIVATE_SECRET_KEY", "")          # session signing; required to serve
+# Who may reach the private app: localhost (SSH tunnel) and your Tailscale network by default.
+PRIVATE_ALLOWED_NETS = [n.strip() for n in os.getenv(
+    "PRIVATE_ALLOWED_NETS", "127.0.0.1/32,::1/128,100.64.0.0/10").split(",") if n.strip()]
+# Showing the admin's research (predictions) to family sub-admins. Off by default: discuss with
+# your compliance adviser whether sharing research with family is within personal use.
+SHARE_RESEARCH_WITH_FAMILY = os.getenv("SHARE_RESEARCH_WITH_FAMILY", "0") == "1"
 
 WATCHLIST = [s.strip().upper() for s in os.getenv("KITE_WATCHLIST", "").split(",") if s.strip()]
 BENCHMARK = os.getenv("BENCHMARK", "NIFTY 50")

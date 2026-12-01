@@ -1,177 +1,448 @@
-"""Private dashboard — YOUR eyes only. Binds to 127.0.0.1; reach it with
-    ssh -L 8765:127.0.0.1:8765 you@your-vm      then open http://127.0.0.1:8765
-Register http://127.0.0.1:8765/kite/callback as the redirect URL in the Kite developer console.
-Never expose this port publicly: Kite data may not be displayed to anyone else."""
+"""Private app — the admin and close-family sub-admins only.
+
+Reach it over an SSH tunnel (ssh -L 8765:127.0.0.1:8765 you@vm) or your Tailscale network; it
+refuses every other source IP. Everyone signs in with a password AND an authenticator code.
+Each person trades only their own Zerodha account. Kite data shown here is each person's own.
+Register http://127.0.0.1:8765/kite/callback as the redirect URL on every Kite app.
+"""
 from __future__ import annotations
-import html
+import ipaddress
+import os
 import secrets
+import time
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import quote
 import pandas as pd
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import select
+from starlette.middleware.sessions import SessionMiddleware
+from .. import accounts, browser_capture, trading
 from . import auth, settings, sync
-from .client import NotLoggedIn, get_client
-from .store import LatestTick, Session, init_db
+from .store import KiteAccount, OrderAudit, PrivateUser, Session, init_db
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-_TESTING = __import__("os").getenv("KAMAO_TESTING") == "1"
-basic = HTTPBasic()
-CSRF = secrets.token_urlsafe(24)          # per-process; forms carry it
-_LOGIN_STATES: dict[str, float] = {}      # one-time OAuth-style state values (login CSRF protection)
+_TESTING = os.getenv("KAMAO_TESTING") == "1"
+SECRET = settings.PRIVATE_SECRET_KEY or (secrets.token_urlsafe(32) if _TESTING else "")
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    if not SECRET or len(SECRET) < 32:
+        raise RuntimeError("Set PRIVATE_SECRET_KEY (32+ random characters) in .env.private")
+    init_db()
+    yield
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.add_middleware(SessionMiddleware, secret_key=SECRET or "unset-refuses-to-start", same_site="strict",
+                   https_only=False, max_age=12 * 3600, session_cookie="kamao_private")
+tpl = Jinja2Templates(directory=Path(__file__).resolve().parents[1] / "templates")
+tpl.env.globals["relations"] = accounts.FAMILY_RELATIONS
+NETS = [ipaddress.ip_network(n) for n in settings.PRIVATE_ALLOWED_NETS]
+_LOGIN_STATES: dict[str, tuple[float, int, int | None]] = {}    # state -> (time, user_id, account_id)
 STATE_TTL_S = 600
-
-
-def owner(cred: HTTPBasicCredentials = Depends(basic)):
-    ok = settings.PRIVATE_PASSWORD and secrets.compare_digest(cred.username, settings.PRIVATE_USER) \
-        and secrets.compare_digest(cred.password, settings.PRIVATE_PASSWORD)
-    if not ok:
-        raise HTTPException(401, headers={"WWW-Authenticate": "Basic"})
-    return cred.username
+_tries: dict[str, list[float]] = defaultdict(list)
 
 
 @app.middleware("http")
-async def local_only(request: Request, call_next):
+async def allowed_sources_only(request: Request, call_next):
     host = request.client.host if request.client else ""
-    if host not in ("127.0.0.1", "::1") and not (host == "testclient" and _TESTING):
+    try:
+        ok = any(ipaddress.ip_address(host) in n for n in NETS)
+    except ValueError:
+        ok = host == "testclient" and _TESTING
+    if not ok:
         return HTMLResponse("Forbidden", status_code=403)
     resp = await call_next(request)
-    resp.headers["X-Frame-Options"] = "DENY"
-    resp.headers["Cache-Control"] = "no-store"
+    resp.headers.update({"X-Frame-Options": "DENY", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                         "Referrer-Policy": "no-referrer",
+                         "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' "
+                                                    "'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
     return resp
 
 
-def page(body: str) -> HTMLResponse:
-    return HTMLResponse(f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Private research</title><style>body{{font:15px system-ui;margin:24px;max-width:1100px;color:#14202b}}
-table{{border-collapse:collapse;width:100%;margin:8px 0 24px}}td,th{{padding:6px 8px;border-bottom:1px solid #e3e8ec;text-align:right}}
-td:first-child,th:first-child{{text-align:left}}.pos{{color:#0b6e4f}}.neg{{color:#a12a2a}}.btn{{background:#0b6e4f;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer;text-decoration:none}}
-.note{{color:#5b6b78;font-size:13px}}form{{display:inline}}</style>
-<h1>Private research <small class=note>personal use only — not shared or published</small></h1>{body}""")
+def throttle(key: str, limit=6, window=600):
+    now = time.time()
+    _tries[key] = [t for t in _tries[key] if now - t < window]
+    if len(_tries[key]) >= limit:
+        raise HTTPException(429, "Too many attempts; wait a few minutes")
+    _tries[key].append(now)
 
 
-def table(df: pd.DataFrame, pct=(), money=()) -> str:
-    if df.empty:
-        return "<p class=note>Nothing yet.</p>"
-    head = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
-    rows = []
-    for _, r in df.iterrows():
-        cells = []
-        for c in df.columns:
-            v = r[c]
-            if isinstance(v, float) and pd.notna(v):
-                cls = " class=pos" if c in pct and v > 0 else " class=neg" if c in pct and v < 0 else ""
-                txt = f"{v:,.2f}%" if c in pct else f"{v:,.0f}" if c in money else f"{v:,.2f}"
-                cells.append(f"<td{cls}>{txt}</td>")
-            else:
-                cells.append(f"<td>{html.escape('' if v is None or (isinstance(v, float) and pd.isna(v)) else str(v))}</td>")
-        rows.append("<tr>" + "".join(cells) + "</tr>")
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+# ------------------------------------------------------------------ session helpers
+def csrf(request: Request) -> str:
+    request.session.setdefault("csrf", secrets.token_urlsafe(24))
+    return request.session["csrf"]
 
 
-@app.get("/", response_class=HTMLResponse)
-def home(_=Depends(owner)):
-    init_db()
-    st = auth.status()
-    login = (f"<p>Kite: logged in as <b>{html.escape(st['user_id'])}</b>, valid until {st['expires_at']}. "
-             f"<form method=post action=/sync><input type=hidden name=csrf value={CSRF}><button class=btn>Sync now</button></form> "
-             f"<form method=post action=/kite/logout><input type=hidden name=csrf value={CSRF}><button>Log out</button></form></p>"
-             if st["logged_in"] else "<p>Kite: <b>not logged in today</b>. <a class=btn href=/kite/login>Log in to Zerodha</a></p>")
-    hold = sync.holdings_frame()
-    _, taken = sync.latest_snapshot("holdings")
-    summary = ""
-    if not hold.empty:
-        inv, val = hold["invested"].sum(), hold["value"].sum()
-        summary = (f"<p>Invested ₹{inv:,.0f} · Value ₹{val:,.0f} · P&L ₹{val - inv:,.0f} ({(val / inv - 1) * 100:.2f}%) "
-                   f"<span class=note>snapshot {taken:%d %b %H:%M} UTC</span></p>")
-        hold = _with_scores(hold)
+def check_csrf(request: Request, token: str):
+    if not token or not secrets.compare_digest(token, request.session.get("csrf", "")):
+        raise HTTPException(400, "Form expired; reload the page")
+
+
+def render(request: Request, name: str, user=None, **ctx):
+    return tpl.TemplateResponse(request, name, {"me": user, "csrf": csrf(request), **ctx})
+
+
+class LoginRequired(Exception):
+    pass
+
+
+@app.exception_handler(LoginRequired)
+def _to_login(request: Request, exc: LoginRequired):
+    return RedirectResponse("/login", status_code=303)
+
+
+def me(request: Request) -> PrivateUser:
+    uid = request.session.get("uid")
+    if not uid or not request.session.get("mfa"):
+        raise LoginRequired()
     with Session() as s:
-        ticks = pd.DataFrame([{"symbol": t.tradingsymbol, "ltp": t.last_price, "chg %": t.change_pct,
-                               "volume": t.volume, "at": t.at.strftime("%H:%M:%S")} for t in s.query(LatestTick)])
-    return page(login + "<h2>Holdings</h2>" + summary +
-                table(hold, pct=("pnl_pct", "day_change_percentage", "weight_pct"), money=("invested", "value", "pnl")) +
-                "<h2>Live watchlist</h2><p class=note>Filled by <code>python -m research_private.kite stream</code>.</p>" +
-                table(ticks, pct=("chg %",)) +
-                "<p><a href=/predictions>Model ranking (walk-forward validated) →</a></p>")
+        u = s.get(PrivateUser, uid)
+    if not u or not u.active or request.session.get("ep") != (u.session_epoch or 0):
+        request.session.clear()
+        raise LoginRequired()
+    return u
 
 
-def _with_scores(hold: pd.DataFrame) -> pd.DataFrame:
-    """Attach Graham/Piotroski/Buffett composite where Screener exports exist in inbox/."""
-    from ..data import fundamentals
-    from ..scoring.scores import scorecard
-    comp = {}
-    for sym, px in zip(hold["tradingsymbol"], hold["last_price"]):
-        df = fundamentals.load(sym)
-        if df is not None:
-            try:
-                comp[sym] = scorecard(df, price=px)["composite_value_score"]
-            except Exception:
-                pass
-    hold = hold.copy()
-    hold["value score"] = hold["tradingsymbol"].map(comp)
-    return hold
+def admin_only(u: PrivateUser = Depends(me)) -> PrivateUser:
+    if u.role != "admin":
+        raise HTTPException(403, "Admin only")
+    return u
 
 
+def can_see_research(u: PrivateUser) -> bool:
+    return u.role == "admin" or settings.SHARE_RESEARCH_WITH_FAMILY
+
+
+def my_account_id(u: PrivateUser) -> int | None:
+    a = accounts.account_of(u.id)
+    if a:
+        return a.id
+    if u.role == "admin" and settings.KITE_API_KEY:
+        return None                                   # admin's default app from .env.private
+    raise HTTPException(400, "No Zerodha account linked to you yet — ask the admin")
+
+
+# ------------------------------------------------------------------ sign-in (password + TOTP)
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request):
+    return render(request, "p_login.html", error=None)
+
+
+@app.post("/login")
+def login(request: Request, username: str = Form(...), password: str = Form(...), token: str = Form("")):
+    check_csrf(request, token)
+    throttle(f"login:{username.lower()}")
+    u = accounts.verify_password(username, password)
+    if not u:
+        return render(request, "p_login.html", error="Wrong username or password")
+    request.session.clear()
+    request.session.update(pending=u.id, pending_at=time.time())
+    return RedirectResponse("/mfa" if u.mfa_enabled else "/mfa/setup", status_code=303)
+
+
+def _pending(request: Request) -> int | None:
+    uid = request.session.get("pending")
+    return uid if uid and time.time() - request.session.get("pending_at", 0) < 300 else None
+
+
+def _finish(request: Request, uid: int):
+    with Session() as s:
+        ep = s.get(PrivateUser, uid).session_epoch or 0
+    request.session.clear()
+    request.session.update(uid=uid, mfa=True, ep=ep)
+
+
+@app.get("/mfa", response_class=HTMLResponse)
+def mfa_form(request: Request):
+    return render(request, "p_mfa.html", error=None) if _pending(request) else RedirectResponse("/login", 303)
+
+
+@app.post("/mfa")
+def mfa(request: Request, code: str = Form(""), token: str = Form("")):
+    check_csrf(request, token)
+    uid = _pending(request)
+    if not uid:
+        return RedirectResponse("/login", 303)
+    throttle(f"mfa:{uid}")
+    if not accounts.check_totp(uid, code):
+        return render(request, "p_mfa.html", error="That code didn't work")
+    _finish(request, uid)
+    return RedirectResponse("/", 303)
+
+
+@app.get("/mfa/setup", response_class=HTMLResponse)
+def mfa_setup_form(request: Request):
+    uid = _pending(request)
+    if not uid:
+        return RedirectResponse("/login", 303)
+    with Session() as s:
+        u = s.get(PrivateUser, uid)
+        if u.mfa_enabled:                       # enrolment can't be redone by someone holding the password
+            return RedirectResponse("/mfa", 303)
+        name = u.username
+    import base64
+    import io
+    import pyotp
+    import segno
+    secret = accounts.start_totp(uid)
+    buf = io.BytesIO()
+    segno.make(pyotp.TOTP(secret).provisioning_uri(name=name, issuer_name="Kamao private"), error="m") \
+        .save(buf, kind="svg", scale=5, border=2)
+    qr = "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode()
+    return render(request, "p_mfa_setup.html", qr=qr, secret=secret)
+
+
+@app.post("/mfa/setup")
+def mfa_setup(request: Request, code: str = Form(""), token: str = Form("")):
+    check_csrf(request, token)
+    uid = _pending(request)
+    if not uid:
+        return RedirectResponse("/login", 303)
+    throttle(f"mfa:{uid}")
+    with Session() as s:
+        if s.get(PrivateUser, uid).mfa_enabled:
+            return RedirectResponse("/mfa", 303)
+    if not accounts.check_totp(uid, code, enrol=True):
+        return RedirectResponse("/mfa/setup", 303)
+    _finish(request, uid)
+    return RedirectResponse("/", 303)
+
+
+@app.post("/logout")
+def logout(request: Request, token: str = Form("")):
+    check_csrf(request, token)
+    request.session.clear()
+    return RedirectResponse("/login", 303)
+
+
+# ------------------------------------------------------------------ home
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request, u: PrivateUser = Depends(me)):
+    acct = accounts.account_of(u.id)
+    acct_id = acct.id if acct else (None if u.role == "admin" and settings.KITE_API_KEY else -1)
+    st = auth.status(acct_id) if acct_id != -1 else {"logged_in": False, "no_account": True}
+    hold = sync.holdings_frame(acct_id) if acct_id != -1 else pd.DataFrame()
+    summary = None
+    if not hold.empty:
+        inv, val = float(hold.invested.sum()), float(hold.value.sum())
+        summary = {"invested": inv, "value": val, "pnl": val - inv, "pnl_pct": (val / inv - 1) * 100 if inv else 0}
+    return render(request, "p_home.html", u, st=st, acct=acct, holdings=hold.to_dict("records"), summary=summary,
+                  research=can_see_research(u), allow_orders=settings.KITE_ALLOW_ORDERS)
+
+
+# ------------------------------------------------------------------ Zerodha login (per person)
 @app.get("/kite/login")
-def kite_login(_=Depends(owner)):
-    import time
-    from urllib.parse import quote
+def kite_login(u: PrivateUser = Depends(me)):
+    acct_id = my_account_id(u)
     state = secrets.token_urlsafe(24)
-    _LOGIN_STATES[state] = time.time()
-    # Kite echoes redirect_params back on the callback; we require our one-time state.
-    return RedirectResponse(auth.login_url() + "&redirect_params=" + quote(f"state={state}"))
+    _LOGIN_STATES[state] = (time.time(), u.id, acct_id)
+    return RedirectResponse(auth.login_url(acct_id) + "&redirect_params=" + quote(f"state={state}"))
 
 
-def _consume_state(state: str) -> bool:
-    import time
-    for k, at in list(_LOGIN_STATES.items()):
+def _consume_state(state: str, user_id: int):
+    for k, (at, *_rest) in list(_LOGIN_STATES.items()):
         if time.time() - at > STATE_TTL_S:
             _LOGIN_STATES.pop(k, None)
-    return bool(state) and _LOGIN_STATES.pop(state, None) is not None
+    entry = _LOGIN_STATES.pop(state, None) if state else None
+    if not entry or entry[1] != user_id:
+        return None
+    return entry
 
 
 @app.get("/kite/callback", response_class=HTMLResponse)
-def kite_callback(request_token: str = "", status: str = "", state: str = "", _=Depends(owner)):
-    if not _consume_state(state):
-        return page("<p>Login link expired or wasn't started here. <a href=/kite/login>Start again</a></p>")
+def kite_callback(request: Request, request_token: str = "", status: str = "", state: str = "",
+                  u: PrivateUser = Depends(me)):
+    entry = _consume_state(state, u.id)
+    if not entry:
+        return render(request, "p_msg.html", u, msg="That Zerodha login wasn't started here, or it expired. "
+                                                     "Start again from the home page.")
     if status != "success" or not request_token:
-        return page("<p>Login was cancelled or failed. <a href=/>Back</a></p>")
-    info = auth.complete_login(request_token)
-    return page(f"<p>Logged in as <b>{html.escape(info['user_id'] or '')}</b>. <a href=/>Continue</a></p>")
+        return render(request, "p_msg.html", u, msg="Zerodha login was cancelled or failed.")
+    try:
+        info = auth.complete_login(request_token, entry[2])
+    except PermissionError as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return render(request, "p_msg.html", u, msg=f"Zerodha connected as {info['user_id']} until "
+                                                f"{info['expires_at']:%d %b %H:%M} IST.")
 
 
 @app.post("/kite/logout")
-def kite_logout(csrf: str = Form(""), _=Depends(owner)):
-    if csrf != CSRF:
-        raise HTTPException(400)
-    auth.logout()
-    return RedirectResponse("/", status_code=303)
+def kite_logout(request: Request, token: str = Form(""), u: PrivateUser = Depends(me)):
+    check_csrf(request, token)
+    auth.logout(my_account_id(u))
+    return RedirectResponse("/", 303)
 
 
 @app.post("/sync")
-def do_sync(csrf: str = Form(""), _=Depends(owner)):
-    if csrf != CSRF:
-        raise HTTPException(400)
-    from .__main__ import daily
+def do_sync(request: Request, token: str = Form(""), u: PrivateUser = Depends(me)):
+    """Refresh this person's own holdings/positions; the admin's sync also updates market data."""
+    check_csrf(request, token)
+    from .client import NotLoggedIn, get_client
+    acct_id = my_account_id(u)
     try:
-        daily()
+        sync.snapshot_portfolio(get_client(acct_id), acct_id)
+        if u.role == "admin":
+            from .__main__ import daily
+            daily(acct_id)
     except NotLoggedIn:
         pass
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/", 303)
 
 
-@app.get("/predictions", response_class=HTMLResponse)
-def predictions(_=Depends(owner)):
-    from ..agent import cmd_predict, universe
-    from ..agent import load_prices
+# ------------------------------------------------------------------ trading (own account only)
+def _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source) -> trading.Ticket:
+    num = lambda v: float(v) if v not in (None, "") else None
+    return trading.Ticket(symbol=symbol.upper().strip(), side=side.upper(), qty=int(qty or 0),
+                          order_type=order_type.upper(), price=num(price), product=product.upper(),
+                          stop_loss=num(stop_loss), target=num(target), source=(source or "manual")[:64])
+
+
+@app.get("/trade", response_class=HTMLResponse)
+def trade_form(request: Request, symbol: str = "", side: str = "BUY", stop: str = "", target: str = "",
+               price: str = "", source: str = "manual", u: PrivateUser = Depends(me)):
+    acct = accounts.account_of(u.id)
+    suggestion = None
+    if symbol and stop and price and acct:
+        try:
+            from .client import get_client
+            equity = float(get_client(acct.id).margins().get("equity", {}).get("net", 0) or 0)
+            suggestion = trading.size_position(equity, acct.risk_per_trade_pct, float(price), float(stop),
+                                               acct.max_order_value)
+        except Exception:
+            suggestion = None
+    return render(request, "p_trade.html", u, acct=acct, symbol=symbol, side=side, stop=stop, target=target,
+                  price=price, source=source, suggestion=suggestion, allow_orders=settings.KITE_ALLOW_ORDERS)
+
+
+@app.post("/trade/preview", response_class=HTMLResponse)
+def trade_preview(request: Request, token: str = Form(""), symbol: str = Form(...), side: str = Form("BUY"),
+                  qty: str = Form("0"), order_type: str = Form("LIMIT"), price: str = Form(""),
+                  product: str = Form("CNC"), stop_loss: str = Form(""), target: str = Form(""),
+                  source: str = Form("manual"), u: PrivateUser = Depends(me)):
+    check_csrf(request, token)
     try:
-        prices, bench = load_prices(universe(), sync=False)
-        preds, val = cmd_predict(prices, bench)
-    except Exception as e:
-        return page(f"<p>Can't run the model yet: {html.escape(str(e))}</p><p><a href=/>Back</a></p>")
-    return page("<h2>Validation (out-of-sample)</h2>" + table(val["folds"].round(3)) +
-                "<h2>P(beat NIFTY 50 over next 20 trading days)</h2>"
-                "<p class=note>Research output for personal use. Probabilities, not advice; check validation first.</p>" +
-                table(preds.head(40).drop(columns=["date"]).round(3)) + "<p><a href=/>Back</a></p>")
+        t = _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source)
+        pv = trading.preview(u.id, t)
+    except (trading.TradeRefused, ValueError) as e:
+        return render(request, "p_msg.html", u, msg=f"Order not previewed: {e}")
+    return render(request, "p_preview.html", u, pv=pv)
 
 
-_ = get_client  # imported for tests
+@app.post("/trade/confirm", response_class=HTMLResponse)
+def trade_confirm(request: Request, token: str = Form(""), confirm_token: str = Form(""),
+                  u: PrivateUser = Depends(me)):
+    check_csrf(request, token)
+    try:
+        res = trading.confirm(u.id, confirm_token)
+    except trading.TradeRefused as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    stop = res.get("stop") or {}
+    msg = f"Order sent to Zerodha: {res['order_id']}."
+    if stop.get("error"):
+        msg += " " + stop["error"]
+    elif stop:
+        msg += " Stop-loss placed (" + (f"GTT {stop['gtt']}" if stop.get("gtt") else f"SL order {stop.get('sl_order')}") + ")."
+    return render(request, "p_msg.html", u, msg=msg)
+
+
+@app.get("/orders", response_class=HTMLResponse)
+def orders(request: Request, u: PrivateUser = Depends(me)):
+    with Session() as s:
+        audit = s.scalars(select(OrderAudit).where(OrderAudit.user_id == u.id)
+                          .order_by(OrderAudit.at.desc()).limit(100)).all()
+    return render(request, "p_orders.html", u, audit=audit)
+
+
+# ------------------------------------------------------------------ research
+@app.get("/research", response_class=HTMLResponse)
+def research(request: Request, u: PrivateUser = Depends(me)):
+    if not can_see_research(u):
+        raise HTTPException(403, "Research is visible to the admin only")
+    from .. import sentiment
+    from ..daily import load_latest
+    from ..predict.tracker import scoreboard
+    try:
+        sent = sentiment.latest().sort_values("sent")
+    except Exception:
+        sent = pd.DataFrame()
+    return render(request, "p_research.html", u, data=load_latest(),
+                  scoreboard=scoreboard().round(4).to_dict("records"),
+                  sent_low=sent.head(10).to_dict("records") if not sent.empty else [],
+                  sent_high=sent.tail(10).iloc[::-1].to_dict("records") if not sent.empty else [])
+
+
+@app.get("/captures", response_class=HTMLResponse)
+def captures(request: Request, u: PrivateUser = Depends(admin_only)):
+    browser_capture.run()
+    return render(request, "p_captures.html", u, cap=browser_capture.latest_day())
+
+
+# ------------------------------------------------------------------ admin: family sub-admins + accounts
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page(request: Request, u: PrivateUser = Depends(admin_only)):
+    with Session() as s:
+        accts = {a.owner_id: a for a in s.scalars(select(KiteAccount))}
+    return render(request, "p_admin.html", u, users=accounts.users(), accts=accts)
+
+
+@app.post("/admin/users")
+def add_subadmin(request: Request, token: str = Form(""), username: str = Form(...), password: str = Form(...),
+                 relation: str = Form(...), display_name: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    try:
+        accounts.create_user(username, password, "subadmin", relation, display_name or None)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return RedirectResponse("/admin", 303)
+
+
+@app.post("/admin/accounts")
+def link_account(request: Request, token: str = Form(""), owner_id: int = Form(...), label: str = Form(...),
+                 api_key: str = Form(...), api_secret: str = Form(...), family_confirmed: str = Form(""),
+                 u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    try:
+        accounts.link_kite_account(owner_id, label, api_key, api_secret, family_confirmed == "yes", u.id)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return RedirectResponse("/admin", 303)
+
+
+@app.post("/admin/accounts/{acct_id}")
+def update_limits(request: Request, acct_id: int, token: str = Form(""), trading_enabled: str = Form(""),
+                  max_order_value: float = Form(...), max_orders_per_day: int = Form(...),
+                  max_position_pct: float = Form(...), risk_per_trade_pct: float = Form(...),
+                  allow_intraday: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    with Session() as s:
+        a = s.get(KiteAccount, acct_id)
+        if not a:
+            raise HTTPException(404)
+        a.trading_enabled = trading_enabled == "yes"
+        a.max_order_value = max(0.0, min(max_order_value, 1e8))
+        a.max_orders_per_day = max(0, min(max_orders_per_day, 200))
+        a.max_position_pct = max(0.0, min(max_position_pct, 100.0))
+        a.risk_per_trade_pct = max(0.0, min(risk_per_trade_pct, 5.0))
+        a.allow_intraday = allow_intraday == "yes"
+        s.commit()
+    return RedirectResponse("/admin", 303)
+
+
+@app.post("/admin/users/{uid}/deactivate")
+def deactivate(request: Request, uid: int, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    with Session() as s:
+        x = s.get(PrivateUser, uid)
+        if x and x.role == "subadmin":
+            x.active = False
+            x.session_epoch = (x.session_epoch or 0) + 1
+            a = s.scalar(select(KiteAccount).where(KiteAccount.owner_id == uid))
+            if a:
+                a.trading_enabled = False
+            s.commit()
+    return RedirectResponse("/admin", 303)

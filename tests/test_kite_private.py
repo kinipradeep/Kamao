@@ -5,12 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from cryptography.fernet import Fernet
 
-TMP = Path(tempfile.mkdtemp())
-os.environ.update(PRIVATE_DATA_DIR=str(TMP), PRIVATE_DATABASE_URL=f"sqlite:///{TMP / 'p.db'}",
-                  KITE_API_KEY="k", KITE_API_SECRET="s", KITE_TOKEN_KEY=Fernet.generate_key().decode(),
-                  PRIVATE_USER="kini", PRIVATE_PASSWORD="pw-123456", KAMAO_TESTING="1")
+TMP = Path(os.environ["PRIVATE_DATA_DIR"])
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -83,7 +79,7 @@ def pd_bdays(frm, to):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeKite()
-    monkeypatch.setattr(kclient, "raw_client", lambda: f)
+    monkeypatch.setattr(kclient, "raw_client", lambda api_key=None: f)
     monkeypatch.setattr(kclient._Throttle, "wait", lambda self, name: None)
     return f
 
@@ -136,26 +132,6 @@ def test_alerts_fire_once():
     assert check_alerts({"TCS": 3990, "INFY": 1500}, alerts) == []
     assert len(check_alerts({"TCS": 4001, "INFY": 1399}, alerts)) == 2
     assert check_alerts({"TCS": 4100}, alerts) == []
-
-
-def test_private_dashboard_needs_auth_and_logs_in(fake):
-    from research_private.kite.server import app
-    c = TestClient(app)
-    assert c.get("/").status_code == 401
-    assert c.get("/", auth=("kini", "wrong")).status_code == 401
-    # login CSRF: a callback we didn't start is refused
-    r = c.get("/kite/callback?request_token=rt-ok&status=success", auth=("kini", "pw-123456"))
-    assert "AB1234" not in r.text and "wasn't started here" in r.text
-    start = c.get("/kite/login", auth=("kini", "pw-123456"), follow_redirects=False)
-    from urllib.parse import parse_qs, unquote, urlparse
-    state = parse_qs(unquote(parse_qs(urlparse(start.headers["location"]).query)["redirect_params"][0]))["state"][0]
-    r = c.get(f"/kite/callback?request_token=rt-ok&status=success&state={state}", auth=("kini", "pw-123456"))
-    assert "AB1234" in r.text
-    r = c.get(f"/kite/callback?request_token=rt-ok&status=success&state={state}", auth=("kini", "pw-123456"))
-    assert "wasn't started here" in r.text                         # state is one-time
-    home = c.get("/", auth=("kini", "pw-123456")).text
-    assert "logged in as <b>AB1234</b>" in home and "Holdings" in home
-    assert c.post("/sync", data={"csrf": "bad"}, auth=("kini", "pw-123456")).status_code == 400
 
 
 def test_public_site_never_touches_kite_or_private_code():

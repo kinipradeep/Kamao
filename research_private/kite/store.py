@@ -2,8 +2,8 @@
 Separate engine + metadata from the public site's database on purpose."""
 from __future__ import annotations
 import datetime as dt
-from sqlalchemy import (JSON, BigInteger, Date, DateTime, Float, Integer, String, Text, UniqueConstraint,
-                        create_engine)
+from sqlalchemy import (JSON, BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text,
+                        UniqueConstraint, create_engine)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from . import settings
 
@@ -16,9 +16,105 @@ class Base(DeclarativeBase):
     pass
 
 
+class PrivateUser(Base):
+    """People allowed into the private app: the admin and close-family sub-admins. TOTP is mandatory."""
+    __tablename__ = "private_users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    display_name: Mapped[str | None] = mapped_column(String(120))
+    role: Mapped[str] = mapped_column(String(16))                       # admin | subadmin
+    relation: Mapped[str | None] = mapped_column(String(32))            # self, spouse, dependent_child, dependent_parent
+    password_hash: Mapped[str] = mapped_column(String(128))
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text)
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer)
+    session_epoch: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class KiteAccount(Base):
+    """One Zerodha account per person, each with its own Kite Connect app (API key) under the admin's
+    developer profile. All share the VM's static IP, which Zerodha only permits for immediate family."""
+    __tablename__ = "kite_accounts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("private_users.id"), unique=True)
+    label: Mapped[str] = mapped_column(String(64))
+    api_key: Mapped[str] = mapped_column(String(64))
+    api_secret_enc: Mapped[str] = mapped_column(Text)
+    kite_user_id: Mapped[str | None] = mapped_column(String(32))          # filled on first login
+    trading_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    family_declared_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # risk limits
+    max_order_value: Mapped[float] = mapped_column(Float, default=100000.0)
+    max_orders_per_day: Mapped[int] = mapped_column(Integer, default=20)
+    max_position_pct: Mapped[float] = mapped_column(Float, default=10.0)   # of account value
+    risk_per_trade_pct: Mapped[float] = mapped_column(Float, default=1.0)  # for position sizing
+    allow_intraday: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class OrderAudit(Base):
+    """Every order attempt, allowed or refused, with who did it and what Kite answered."""
+    __tablename__ = "order_audit"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    action: Mapped[str] = mapped_column(String(16))          # preview, place, gtt, refused, error
+    request: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    source: Mapped[str | None] = mapped_column(String(64))   # manual | prediction:<id>
+
+
+class SentimentScore(Base):
+    __tablename__ = "sentiment_scores"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_kind: Mapped[str] = mapped_column(String(8))         # news | filing
+    item_id: Mapped[int] = mapped_column(Integer)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    sentiment: Mapped[float] = mapped_column(Float)           # -1 .. +1
+    relevance: Mapped[float] = mapped_column(Float)           # 0 .. 1
+    event: Mapped[str | None] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(64))
+    published_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), index=True)
+    scored_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (UniqueConstraint("item_kind", "item_id", "symbol", "provider"),)
+
+
+class PredictionLog(Base):
+    """Every forecast, frozen when made, scored when its horizon matures: the live scoreboard."""
+    __tablename__ = "prediction_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    made_on: Mapped[dt.date] = mapped_column(Date, index=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    horizon: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(64))           # quant | llm:anthropic | ... | blend
+    p_up: Mapped[float] = mapped_column(Float)
+    q10: Mapped[float | None] = mapped_column(Float)
+    q50: Mapped[float | None] = mapped_column(Float)
+    q90: Mapped[float | None] = mapped_column(Float)
+    entry_close: Mapped[float] = mapped_column(Float)
+    rationale: Mapped[str | None] = mapped_column(Text)
+    realized: Mapped[float | None] = mapped_column(Float)
+    matured_on: Mapped[dt.date | None] = mapped_column(Date)
+    __table_args__ = (UniqueConstraint("made_on", "symbol", "horizon", "source"),)
+
+
+class BrowserCapture(Base):
+    """Data captured by the daily Claude-in-Chrome session from your own logged-in sites."""
+    __tablename__ = "browser_captures"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    captured_on: Mapped[dt.date] = mapped_column(Date, index=True)
+    source: Mapped[str] = mapped_column(String(32))
+    symbol: Mapped[str | None] = mapped_column(String(32), index=True)
+    data: Mapped[dict] = mapped_column(JSON)
+    __table_args__ = (UniqueConstraint("captured_on", "source", "symbol"),)
+
+
 class KiteSession(Base):
     __tablename__ = "kite_session"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int | None] = mapped_column(Integer, index=True)   # None = default app from .env
     user_id: Mapped[str] = mapped_column(String(32))
     token_encrypted: Mapped[str] = mapped_column(Text)
     login_time: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -58,6 +154,7 @@ class Snapshot(Base):
     """Daily copy of holdings / positions / margins as returned by Kite (personal records)."""
     __tablename__ = "kite_snapshots"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int | None] = mapped_column(Integer, index=True)
     kind: Mapped[str] = mapped_column(String(16), index=True)        # holdings, positions, margins
     taken_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
     data: Mapped[list | dict] = mapped_column(JSON)

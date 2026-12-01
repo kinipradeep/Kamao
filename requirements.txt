@@ -24,3 +24,5 @@ cryptography>=42
 pyotp>=2.9
 segno>=1.6
 defusedxml>=0.7
+openai>=1.40
+google-genai>=1.0

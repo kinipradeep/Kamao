@@ -1,0 +1,3 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>My order log</h2><table><tr><th>When</th><th>Action</th><th>Order</th><th>Result</th><th>Source</th></tr>
+{% for a in audit %}<tr><td>{{ a.at.strftime('%d %b %H:%M') }}</td><td>{{ a.action }}</td><td><code>{{ a.request }}</code></td><td><code>{{ a.result }}</code></td><td>{{ a.source or '' }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No orders yet.</td></tr>{% endfor %}</table></div>{% endblock %}

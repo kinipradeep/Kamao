@@ -5,7 +5,8 @@ import time
 from . import settings
 
 # Kite Connect rate limits (requests/second): historical 3, quote/ltp/ohlc 1, everything else 10.
-LIMITS = {"historical_data": 3, "quote": 1, "ltp": 1, "ohlc": 1}
+LIMITS = {"historical_data": 3, "quote": 1, "ltp": 1, "ohlc": 1,
+          "place_order": 4, "modify_order": 4, "cancel_order": 4, "place_gtt": 4}   # well under 10 OPS
 DEFAULT_LIMIT = 10
 ORDER_METHODS = {"place_order", "modify_order", "cancel_order", "exit_order", "place_gtt", "modify_gtt",
                  "delete_gtt", "place_mf_order", "cancel_mf_order", "place_mf_sip", "modify_mf_sip",
@@ -67,19 +68,22 @@ class SafeKite:
         return call
 
 
-def raw_client():
+def raw_client(api_key: str | None = None):
     from kiteconnect import KiteConnect
-    if not settings.KITE_API_KEY:
-        raise RuntimeError("KITE_API_KEY is not set in .env")
-    return KiteConnect(api_key=settings.KITE_API_KEY)
+    key = api_key or settings.KITE_API_KEY
+    if not key:
+        raise RuntimeError("KITE_API_KEY is not set in .env.private")
+    return KiteConnect(api_key=key)
 
 
-def get_client() -> SafeKite:
-    """Authenticated client from today's stored session."""
-    from .auth import current_token
-    token = current_token()
+def get_client(account_id: int | None = None, allow_orders: bool = False) -> SafeKite:
+    """Authenticated client from today's stored session for that account.
+    Orders need BOTH the global switch (KITE_ALLOW_ORDERS=1) and allow_orders=True from the caller,
+    which the trading module passes only after its risk checks and the person's confirmation."""
+    from .auth import client_for, current_token
+    token = current_token(account_id)
     if not token:
-        raise NotLoggedIn("No valid Kite session today — open the private dashboard and log in")
-    k = raw_client()
+        raise NotLoggedIn("No valid Kite session today — open the private app and log in to Zerodha")
+    k = client_for(account_id)
     k.set_access_token(token)
-    return SafeKite(k)
+    return SafeKite(k, allow_orders=settings.KITE_ALLOW_ORDERS and allow_orders)
