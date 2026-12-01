@@ -15,7 +15,8 @@ label{display:block;margin:8px 0}.row{display:grid;grid-template-columns:repeat(
 .big{font-size:22px;font-weight:700}code{font-size:13px}.narrow{max-width:420px;margin:30px auto}
 </style></head><body>
 {% if me %}<header><b>Kamao private</b><a href="/">Home</a><a href="/trade">Trade</a><a href="/orders">Orders</a>
-{% if me.role == 'admin' or research %}<a href="/research">Research</a>{% endif %}
+{% if me.role == 'admin' or research %}<a href="/review">Review holdings</a><a href="/ideas">Ideas</a><a href="/research">Forecasts</a>{% endif %}
+{% if me.role == 'admin' %}<a href="/learning">Learning</a>{% endif %}
 {% if me.role == 'admin' %}<a href="/captures">Daily capture</a><a href="/admin">Family &amp; limits</a>{% endif %}
 <span class="sp">{{ me.display_name or me.username }} ({{ me.role }})</span>
 <form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form></header>{% endif %}

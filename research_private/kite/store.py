@@ -111,6 +111,55 @@ class BrowserCapture(Base):
     __table_args__ = (UniqueConstraint("captured_on", "source", "symbol"),)
 
 
+class TradeIdea(Base):
+    """A bot proposal. The admin decides whether and how much to trade; skipped ideas are still
+    scored (counterfactually) so the bot learns from everything it proposed."""
+    __tablename__ = "trade_ideas"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    made_on: Mapped[dt.date] = mapped_column(Date, index=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    p_up: Mapped[float] = mapped_column(Float)                  # calibrated P(up) over the horizon
+    exp_pct: Mapped[float] = mapped_column(Float)
+    entry: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float] = mapped_column(Float)
+    horizon: Mapped[int] = mapped_column(Integer, default=20)
+    qty_suggested: Mapped[int] = mapped_column(Integer, default=0)
+    arms: Mapped[list] = mapped_column(JSON, default=list)       # strategy variants this idea qualifies for
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(12), default="proposed")   # proposed|taken|skipped|closed
+    taken_qty: Mapped[int | None] = mapped_column(Integer)
+    taken_by: Mapped[int | None] = mapped_column(Integer)
+    gtt_id: Mapped[str | None] = mapped_column(String(32))
+    outcome: Mapped[str | None] = mapped_column(String(12))     # target|stop|time
+    ret: Mapped[float | None] = mapped_column(Float)
+    r_multiple: Mapped[float | None] = mapped_column(Float)
+    closed_on: Mapped[dt.date | None] = mapped_column(Date)
+    __table_args__ = (UniqueConstraint("made_on", "symbol"),)
+
+
+class ArmState(Base):
+    """Learned weight per strategy variant (multiplicative weights on realised R-multiples)."""
+    __tablename__ = "arm_state"
+    arm: Mapped[str] = mapped_column(String(64), primary_key=True)
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+    n: Mapped[int] = mapped_column(Integer, default=0)
+    total_r: Mapped[float] = mapped_column(Float, default=0.0)
+    wins: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Lesson(Base):
+    """Post-mortem written after an idea closes: fed back into future AI prompts."""
+    __tablename__ = "lessons"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    idea_id: Mapped[int] = mapped_column(Integer, unique=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    kind: Mapped[str] = mapped_column(String(8))                 # loss | win
+    text: Mapped[str] = mapped_column(Text)
+    tag: Mapped[str | None] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(64))
+
+
 class KiteSession(Base):
     __tablename__ = "kite_session"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

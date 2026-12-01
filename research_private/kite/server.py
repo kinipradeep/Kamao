@@ -376,6 +376,52 @@ def research(request: Request, u: PrivateUser = Depends(me)):
                   sent_high=sent.tail(10).iloc[::-1].to_dict("records") if not sent.empty else [])
 
 
+@app.get("/review", response_class=HTMLResponse)
+def holdings_review(request: Request, u: PrivateUser = Depends(me)):
+    """Score + HOLD/REVIEW/SELL for the signed-in person's own holdings."""
+    if not can_see_research(u):
+        raise HTTPException(403, "Holdings review uses the admin's research; ask the admin to enable sharing")
+    from .. import review
+    acct = accounts.account_of(u.id)
+    rows = review.run(acct.id if acct else None)
+    return render(request, "p_review.html", u, rows=rows.to_dict("records") if not rows.empty else [])
+
+
+@app.get("/ideas", response_class=HTMLResponse)
+def ideas(request: Request, u: PrivateUser = Depends(me)):
+    if not can_see_research(u):
+        raise HTTPException(403, "Trade ideas are visible to the admin only")
+    from .. import bot
+    from .store import TradeIdea
+    with Session() as s:
+        open_ = s.scalars(select(TradeIdea).where(TradeIdea.status == "proposed")
+                          .order_by(TradeIdea.made_on.desc(), TradeIdea.p_up.desc()).limit(30)).all()
+        live = s.scalars(select(TradeIdea).where(TradeIdea.status == "taken")).all()
+        done = s.scalars(select(TradeIdea).where(TradeIdea.r_multiple.is_not(None))
+                         .order_by(TradeIdea.closed_on.desc()).limit(30)).all()
+    return render(request, "p_ideas.html", u, open_=open_, live=live, done=done, stats=bot.stats())
+
+
+@app.post("/ideas/{idea_id}/skip")
+def skip_idea(request: Request, idea_id: int, token: str = Form(""), u: PrivateUser = Depends(me)):
+    check_csrf(request, token)
+    if not can_see_research(u):
+        raise HTTPException(403)
+    from .. import bot
+    bot.skip(idea_id)
+    return RedirectResponse("/ideas", 303)
+
+
+@app.get("/learning", response_class=HTMLResponse)
+def learning(request: Request, u: PrivateUser = Depends(admin_only)):
+    from .. import bot
+    from .store import ArmState, Lesson
+    with Session() as s:
+        arms = s.scalars(select(ArmState).order_by(ArmState.weight.desc())).all()
+        lessons = s.scalars(select(Lesson).order_by(Lesson.created_at.desc()).limit(40)).all()
+    return render(request, "p_learning.html", u, arms=arms, lessons=lessons, stats=bot.stats())
+
+
 @app.get("/captures", response_class=HTMLResponse)
 def captures(request: Request, u: PrivateUser = Depends(admin_only)):
     browser_capture.run()

@@ -173,6 +173,13 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
     result = {"order_id": order_id, "stop": None}
     if t.stop_loss and t.side == "BUY":
         result["stop"] = _protect(user_id, acct_id, kite, t)
+    if t.source.startswith("idea:"):
+        from . import bot
+        try:
+            bot.mark_taken(int(t.source.split(":", 1)[1]), user_id, t.qty,
+                           str((result["stop"] or {}).get("gtt") or "") or None)
+        except ValueError:
+            pass
     return result
 
 
