@@ -17,3 +17,4 @@ __pycache__/
 .venv/
 /private_data/
 .env.private
+kamao.env

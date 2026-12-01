@@ -123,7 +123,7 @@ def main(argv=None):
     if a.cmd == "create-admin":
         import getpass
         from ..accounts import create_user
-        pw = getpass.getpass("Password (12+ chars): ")
+        pw = os.environ.pop("KAMAO_ADMIN_PASSWORD", "") or getpass.getpass("Password (12+ chars): ")
         create_user(a.username, pw, "admin", display_name=a.username)
         print("Admin created. Sign in at http://127.0.0.1:8765 and scan the authenticator QR code.")
     elif a.cmd == "research":

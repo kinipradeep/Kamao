@@ -21,24 +21,40 @@ research_private/        your stockagent (Kite, Graham/Piotroski/Buffett, predic
 tests/test_e2e.py        agents -> DB -> site, signup, CSRF, DPDP flows, advice-wording linter
 ```
 
-## Deploy on the Linode VM
-```bash
-# Ubuntu 24.04, 4 vCPU / 8 GB. Point your domain's A record at the VM first.
-curl -fsSL https://get.docker.com | sh
-git clone <your repo> /opt/invplat && cd /opt/invplat
-cp .env.example .env && nano .env          # DOMAIN, passwords, SECRET_KEY, ANTHROPIC_API_KEY
-docker compose up -d --build
-docker compose exec web python -m invplat.cli companies      # first load
-docker compose exec web python -m invplat.cli filings --days 30
-docker compose exec web python -m invplat.cli news
-# sign up on the site, then:
-docker compose exec web python -m invplat.cli make-admin you@yourdomain.in
-# next sign-in: scan the QR code with an authenticator app (two-step verification is mandatory for admins)
-crontab -e   # 15 2 * * * /opt/invplat/ops/backup.sh
-```
-The `worker` container then runs everything on schedule (IST): filings every 15 min, news every 10 min, digests twice an hour, company master and deals daily. Caddy handles HTTPS automatically.
+## Deploy on Linode (one click)
+**Option A: StackScript (one click, reusable).**
+1. Linode Cloud Manager → **StackScripts → Create StackScript**. Paste `deploy/linode-stackscript.sh` and choose the **Ubuntu 24.04 LTS** image. Save.
+2. Open the StackScript → **Deploy New Linode**. Fill the form:
+   - email (required);
+   - optional: domain, SSH public key, Tailscale key, Kite and AI keys.
 
-Firewall: `ufw allow 22,80,443/tcp && ufw enable`. Postgres is not exposed outside Docker.
+   Pick a plan with **4 GB RAM or more** in the **Mumbai** region (low latency to the exchanges), then click **Create Linode**.
+3. About 10 minutes later: `ssh root@<ip>` (or `kamao@<ip>` if you gave a key), then `cat /root/kamao-credentials.txt`. You get the site URL, the private-app login, and the IP to whitelist on Kite. Watch progress with `tail -f /var/log/kamao-install.log`.
+
+**Option B: any fresh Ubuntu server.**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kinipradeep/Kamao/main/deploy/install.sh -o install.sh
+sudo bash install.sh                      # then edit /opt/kamao/kamao.env and run: sudo kamao-update
+```
+
+**What the installer does:**
+- system updates, automatic security updates, fail2ban, 2 GB swap, IST timezone;
+- SSH key-only login with root disabled (when you give a key);
+- a firewall allowing 22, 80 and 443 only;
+- Docker, and optionally Tailscale;
+- generates every secret (session keys, MFA and Kite encryption keys, database passwords), keeps them on re-runs, and writes `.env` (public) and `.env.private` (Kite and research) with `600` permissions;
+- builds and starts all services, with HTTPS via Let's Encrypt (`<ip>.sslip.io` works with no domain);
+- creates the read-only research DB role and your private-app admin (password in `/root/kamao-credentials.txt`);
+- loads the first data;
+- schedules nightly backups at 02:15 IST.
+
+**Settings:** one file, `/opt/kamao/kamao.env` (template: `deploy/kamao.env.example`). Edit it and run `sudo kamao-update`, which backs up, pulls the latest code, re-applies settings, rebuilds and health-checks.
+
+**After the install:**
+- Sign up on the site, then `cd /opt/kamao && docker compose exec web python -m invplat.cli make-admin you@example.com`. The next sign-in asks you to set up the authenticator.
+- On developers.kite.trade: whitelist the server IPv4 as your static IP, and set every app's redirect URL to `http://127.0.0.1:8765/kite/callback`.
+- Optional off-site backups: configure an `rclone` remote named `kamao-backup` (e.g. Linode Object Storage). The backup script copies to it automatically.
+- Optional daily browser capture: `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures` in root's crontab at 19:15.
 
 ## Admin sign-in (MFA)
 Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On first sign-in after `make-admin`, you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.

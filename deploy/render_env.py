@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Render .env (public site) and .env.private (Kite + research) from one settings file.
+
+Precedence
+  settings (non-secret): environment (e.g. Linode StackScript fields) > kamao.env > existing files > defaults
+  secrets:               existing files > kamao.env > environment > freshly generated
+so re-running the installer never rotates secrets by accident (which would log everyone out and
+make encrypted Kite tokens / MFA secrets unreadable), but you can change settings and re-run.
+
+Usage: render_env.py --repo /opt/kamao [--config /opt/kamao/kamao.env] [--ip 1.2.3.4] [--tailscale]
+"""
+from __future__ import annotations
+import argparse
+import base64
+import json
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
+
+SECRETS = ["POSTGRES_PASSWORD", "SECRET_KEY", "MFA_KEY", "KITE_TOKEN_KEY", "PRIVATE_SECRET_KEY",
+           "READONLY_DB_PASSWORD"]
+FERNET = {"MFA_KEY", "KITE_TOKEN_KEY"}
+DEFAULTS = {
+    "SITE_NAME": "Kamao", "CONTACT_EMAIL": "", "DOMAIN": "", "KAMAO_ADMIN_USER": "admin",
+    "KITE_API_KEY": "", "KITE_API_SECRET": "", "KITE_ALLOW_ORDERS": "0", "KITE_WATCHLIST": "", "BENCHMARK": "NIFTY 50",
+    "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": "claude-haiku-5-5", "DIGEST_MODEL": "claude-haiku-5-5",
+    "GEMINI_API_KEY": "", "GEMINI_MODEL": "", "OPENAI_API_KEY": "", "OPENAI_MODEL": "",
+    "SENTIMENT_PROVIDER": "anthropic", "OVERLAY_PROVIDERS": "anthropic,gemini,openai",
+    "SHOW_PRICES": "0", "SHOW_RESEARCH_VERDICTS": "0", "SHARE_RESEARCH_WITH_FAMILY": "0",
+}
+PUBLIC = ["COMPOSE_PROJECT_NAME", "ENV", "DOMAIN", "SITE_NAME", "CONTACT_EMAIL", "POSTGRES_PASSWORD", "SECRET_KEY",
+          "MFA_KEY", "COOKIE_SECURE", "ANTHROPIC_API_KEY", "DIGEST_MODEL", "SHOW_PRICES", "SHOW_RESEARCH_VERDICTS"]
+PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDERS", "KITE_WATCHLIST", "BENCHMARK",
+           "PRIVATE_SECRET_KEY", "PRIVATE_HOST", "PRIVATE_ALLOWED_NETS", "SHARE_RESEARCH_WITH_FAMILY",
+           "DATABASE_URL", "READONLY_DB_PASSWORD", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "GEMINI_API_KEY",
+           "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "SENTIMENT_PROVIDER", "OVERLAY_PROVIDERS"]
+
+
+def parse(path: Path) -> dict:
+    out = {}
+    if path and path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                v = v[1:-1]
+            out[k.strip()] = v
+    return out
+
+
+def gen(key: str) -> str:
+    if key in FERNET:
+        return base64.urlsafe_b64encode(os.urandom(32)).decode()
+    return secrets.token_urlsafe(36)                       # 48 chars, URL/SQL/env safe
+
+
+def validate(v: dict) -> list[str]:
+    errs = []
+    for k, val in v.items():
+        if "\n" in val or "\r" in val:
+            errs.append(f"{k}: must be a single line")
+    if v["KITE_ALLOW_ORDERS"] not in ("0", "1"):
+        errs.append("KITE_ALLOW_ORDERS must be 0 or 1")
+    if v["CONTACT_EMAIL"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["CONTACT_EMAIL"]):
+        errs.append("CONTACT_EMAIL doesn't look like an email address")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", v["DOMAIN"]):
+        errs.append(f"DOMAIN has invalid characters: {v['DOMAIN']!r}")
+    if not re.fullmatch(r"[a-z][a-z0-9_.-]{2,31}", v["KAMAO_ADMIN_USER"]):
+        errs.append("KAMAO_ADMIN_USER: 3-32 chars, lowercase letters, digits, . _ -")
+    for k in FERNET:
+        try:
+            if len(base64.urlsafe_b64decode(v[k].encode())) != 32:
+                raise ValueError
+        except Exception:
+            errs.append(f"{k} is not a valid Fernet key")
+    for k in ("SECRET_KEY", "PRIVATE_SECRET_KEY"):
+        if len(v[k]) < 32:
+            errs.append(f"{k} must be 32+ characters")
+    return errs
+
+
+def write(path: Path, keys: list[str], values: dict, header: str):
+    body = header + "".join(f"{k}={values.get(k, '')}\n" for k in keys)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(body)
+    os.chmod(path, 0o600)
+
+
+def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: dict) -> dict:
+    existing = {**parse(repo / ".env"), **parse(repo / ".env.private")}
+    cfg = parse(config) if config else {}
+    v = {}
+    for k, d in DEFAULTS.items():
+        v[k] = next((x for x in (environ.get(k), cfg.get(k), existing.get(k)) if x), d)
+    generated = []
+    for k in SECRETS:
+        v[k] = next((x for x in (existing.get(k), cfg.get(k), environ.get(k)) if x), "")
+        if not v[k]:
+            v[k], _ = gen(k), generated.append(k)
+    if not v["DOMAIN"]:
+        v["DOMAIN"] = f"{ip.replace('.', '-')}.sslip.io" if ip else "localhost"
+    v.update(COMPOSE_PROJECT_NAME="kamao", ENV="prod", COOKIE_SECURE="1",
+             PRIVATE_HOST="0.0.0.0" if tailscale else "127.0.0.1",
+             PRIVATE_ALLOWED_NETS="127.0.0.1/32,::1/128" + (",100.64.0.0/10" if tailscale else ""),
+             DATABASE_URL=f"postgresql+psycopg://kamao_ro:{v['READONLY_DB_PASSWORD']}@127.0.0.1:5432/invplat")
+    errs = validate(v)
+    if errs:
+        raise SystemExit("Settings problems:\n  - " + "\n  - ".join(errs))
+    note = "# Generated by deploy/render_env.py — edit kamao.env and re-run deploy/install.sh instead.\n"
+    write(repo / ".env", PUBLIC, v, note + "# PUBLIC site + worker. No Kite or research secrets here.\n")
+    write(repo / ".env.private", PRIVATE, v, note + "# PRIVATE research + trading. Never share.\n")
+    return {"domain": v["DOMAIN"], "admin_user": v["KAMAO_ADMIN_USER"], "generated": generated,
+            "readonly_password": v["READONLY_DB_PASSWORD"], "kite_configured": bool(v["KITE_API_KEY"]),
+            "ai": [p for p in ("ANTHROPIC", "GEMINI", "OPENAI") if v[f"{p}_API_KEY"]]}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", required=True, type=Path)
+    ap.add_argument("--config", type=Path)
+    ap.add_argument("--ip", default="")
+    ap.add_argument("--tailscale", action="store_true")
+    a = ap.parse_args(argv)
+    out = render(a.repo, a.config, a.ip, a.tailscale, dict(os.environ))
+    json.dump(out, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()
