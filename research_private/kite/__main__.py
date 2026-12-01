@@ -34,13 +34,19 @@ def universe() -> list[str]:
     hold = sync.holdings_frame()
     if not hold.empty:
         syms |= set(hold.loc[hold["exchange"] == "NSE", "tradingsymbol"])
+    try:
+        from ..browser_capture import screen_symbols
+        syms |= screen_symbols()                 # stocks from your saved screens (daily browser capture)
+    except Exception:
+        pass
     return sorted(syms)
 
 
-def daily():
-    kite = get_client()
+def daily(account_id: int | None = None):
+    """Market data (instruments, candles) via the admin's session + that account's portfolio snapshot."""
+    kite = get_client(account_id)
     n_inst = sync.sync_instruments(kite)
-    snap = sync.snapshot_portfolio(kite)
+    snap = sync.snapshot_portfolio(kite, account_id)
     added = 0
     for s in universe() + [settings.BENCHMARK]:
         try:
@@ -77,6 +83,20 @@ def schedule():
     sch.add_job(start_stream, "cron", day_of_week="mon-fri", hour=9, minute=10)
     sch.add_job(lambda: os._exit(0), "cron", day_of_week="mon-fri", hour=15, minute=36)  # restart clears ticker
     sch.add_job(after_market, "cron", day_of_week="mon-fri", hour=16, minute=15)
+
+    def sentiment_job():
+        from ..sentiment import run as score
+        logging.info("sentiment: %s new scores", score(hours=6))
+
+    def research_job():
+        from ..browser_capture import run as import_captures
+        from ..daily import run as research
+        import_captures()                       # the 18:40 browser capture, synced from Drive
+        out = research(use_llm=True, sync_prices=auth.status()["logged_in"])
+        logging.info("research: %d predictions as of %s", len(out["predictions"]), out["as_of"])
+
+    sch.add_job(sentiment_job, "cron", minute=20, hour="7-22")
+    sch.add_job(research_job, "cron", day_of_week="mon-fri", hour=19, minute=30)
     logging.info("private scheduler started")
     sch.start()
 
@@ -87,11 +107,25 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     for c in ("login", "status", "sync-instruments", "snapshot", "stream", "daily", "serve", "logout", "schedule"):
         sub.add_parser(c)
+    p = sub.add_parser("create-admin")
+    p.add_argument("username")
+    p = sub.add_parser("research")
+    p.add_argument("--no-llm", action="store_true")
     p = sub.add_parser("sync-history")
     p.add_argument("symbols", nargs="*")
     p.add_argument("--interval", default="day", choices=list(sync.MAX_DAYS))
     a = ap.parse_args(argv)
-    if a.cmd == "login":
+    if a.cmd == "create-admin":
+        import getpass
+        from ..accounts import create_user
+        pw = getpass.getpass("Password (12+ chars): ")
+        create_user(a.username, pw, "admin", display_name=a.username)
+        print("Admin created. Sign in at http://127.0.0.1:8765 and scan the authenticator QR code.")
+    elif a.cmd == "research":
+        from ..daily import run
+        out = run(use_llm=not a.no_llm)
+        print(f"{len(out['predictions'])} predictions as of {out['as_of']}")
+    elif a.cmd == "login":
         cli_login()
     elif a.cmd == "status":
         print(auth.status())

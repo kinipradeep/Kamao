@@ -1,0 +1,13 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>Order ticket</h2>
+{% if not acct %}<p class="warn">No Zerodha account linked to you.</p>{% elif not (acct.trading_enabled and allow_orders) %}<p class="warn">Trading is off for your account{% if not allow_orders %} (server switch KITE_ALLOW_ORDERS=0){% endif %}. You can still preview.</p>{% endif %}
+{% if suggestion is not none %}<p class="ok">Suggested size: <b>{{ suggestion }}</b> shares (risks about {{ acct.risk_per_trade_pct }}% of your account if the stop-loss hits).</p>{% endif %}
+<form method="post" action="/trade/preview"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="source" value="{{ source }}">
+<div class="row"><label>Symbol (NSE)<input name="symbol" value="{{ symbol }}" required></label>
+<label>Side<select name="side"><option {{ 'selected' if side == 'BUY' }}>BUY</option><option {{ 'selected' if side == 'SELL' }}>SELL</option></select></label>
+<label>Quantity<input name="qty" type="number" min="1" value="{{ suggestion or '' }}" required></label>
+<label>Type<select name="order_type"><option>LIMIT</option><option>MARKET</option></select></label>
+<label>Limit price<input name="price" type="number" step="0.05" value="{{ price }}"></label>
+<label>Product<select name="product"><option value="CNC">Delivery (CNC)</option><option value="MIS">Intraday (MIS)</option></select></label>
+<label>Stop-loss<input name="stop_loss" type="number" step="0.05" value="{{ stop }}"></label>
+<label>Target (optional)<input name="target" type="number" step="0.05" value="{{ target }}"></label></div>
+<button class="btn">Preview (no order sent)</button></form></div>{% endblock %}

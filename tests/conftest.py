@@ -1,0 +1,11 @@
+"""Shared test environment for the private research modules (set before anything imports them)."""
+import os
+import tempfile
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+_TMP = Path(tempfile.mkdtemp())
+os.environ.update(PRIVATE_DATA_DIR=str(_TMP), PRIVATE_DATABASE_URL=f"sqlite:///{_TMP / 'p.db'}",
+                  KITE_API_KEY="k", KITE_API_SECRET="s", KITE_TOKEN_KEY=Fernet.generate_key().decode(),
+                  KAMAO_TESTING="1", PRIVATE_SECRET_KEY="t" * 40)

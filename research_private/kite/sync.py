@@ -109,24 +109,26 @@ def _clean(obj):
     return obj
 
 
-def snapshot_portfolio(kite) -> dict:
+def snapshot_portfolio(kite, account_id: int | None = None) -> dict:
     init_db()
     data = {"holdings": kite.holdings(), "positions": kite.positions(), "margins": kite.margins()}
     with Session() as s:
         for kind, d in data.items():
-            s.add(Snapshot(kind=kind, data=_clean(d)))
+            s.add(Snapshot(kind=kind, account_id=account_id, data=_clean(d)))
         s.commit()
     return {k: len(v) if isinstance(v, list) else len(v.get("net", v)) for k, v in data.items()}
 
 
-def latest_snapshot(kind: str):
+def latest_snapshot(kind: str, account_id: int | None = None):
+    init_db()
+    acct = Snapshot.account_id.is_(None) if account_id is None else Snapshot.account_id == account_id
     with Session() as s:
-        row = s.scalar(select(Snapshot).where(Snapshot.kind == kind).order_by(Snapshot.taken_at.desc()).limit(1))
+        row = s.scalar(select(Snapshot).where(Snapshot.kind == kind, acct).order_by(Snapshot.taken_at.desc()).limit(1))
     return (row.data, row.taken_at) if row else (None, None)
 
 
-def holdings_frame() -> pd.DataFrame:
-    data, _ = latest_snapshot("holdings")
+def holdings_frame(account_id: int | None = None) -> pd.DataFrame:
+    data, _ = latest_snapshot("holdings", account_id)
     if not data:
         return pd.DataFrame()
     df = pd.DataFrame(data)

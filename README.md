@@ -59,24 +59,56 @@ python -m pytest -q tests
 uvicorn invplat.web.app:app --reload     # SQLite in data/dev.db
 ```
 
-## Kite Connect: private research (personal use only)
-Zerodha doesn't allow Kite data to be shown to anyone else, so this runs as a separate private service. It has its own database, listens on the VM's `127.0.0.1` only, and the public site can't reach it (a test enforces this).
+## Private app: trading, forecasts, sentiment (you + close family only)
+A separate service with its own database. It listens only on the VM's localhost and your Tailscale network, and the public site can't reach it (a test enforces this).
+
+**Who can use it.** You (admin), plus sub-admins who must be **immediate family**: spouse, dependent children, dependent parents. Everyone's orders leave from the VM's single static IP, and Zerodha/NSE only allow sharing that IP within immediate family. Everyone signs in with a password and an authenticator code. Each person trades **only their own** Zerodha account.
 
 **One-time setup**
-1. Subscribe to the **paid** Kite Connect plan (₹500/month): it includes live WebSocket prices and historical candles. The free Personal plan has no market data.
-2. In the Kite developer console, set the redirect URL to `http://127.0.0.1:8765/kite/callback`.
-3. `cp .env.private.example .env.private` and fill in the API key and secret, a generated `KITE_TOKEN_KEY` and a dashboard password.
-4. `docker compose up -d --build research research-scheduler`
+1. Subscribe to the **paid** Kite Connect plan (₹500/month per app). Create one app for yourself and one per family member, all under your developer profile. Set every app's redirect URL to `http://127.0.0.1:8765/kite/callback`.
+2. Whitelist the VM's static IP on the Kite developer console. Order placement only works from it.
+3. `cp .env.private.example .env.private` and fill it in (keys, `PRIVATE_SECRET_KEY`, AI model keys).
+4. `docker compose exec -T db psql -U invplat invplat < ops/readonly_role.sql` (the research service gets read-only access to news and filings).
+5. `docker compose up -d --build research research-scheduler`
+6. `docker compose exec research python -m research_private.kite create-admin kini`, then sign in and scan the QR code.
+7. In **Family & limits**: add each family member, link their Kite app (with the family declaration), set limits, and switch trading on. Set `KITE_ALLOW_ORDERS=1` when you're ready.
 
-**Every trading morning (about 30 seconds)**
-```bash
-ssh -L 8765:127.0.0.1:8765 you@your-vm      # from your laptop
-# open http://127.0.0.1:8765 -> "Log in to Zerodha" -> Zerodha login + TOTP -> back on the dashboard
-```
-Exchange rules require this manual login once a day; the session expires at 06:00 IST. Once you've logged in, the scheduler streams live prices for your watchlist and holdings from 09:10 to 15:35. At 16:15 it syncs instruments, candles and a portfolio snapshot.
+**Reaching it:** `ssh -L 8765:127.0.0.1:8765 you@vm` and open http://127.0.0.1:8765. For family on their own devices, install Tailscale on the VM and their phones or laptops.
 
-**What you get:** holdings with P&L, portfolio weights and the value score (from Screener exports in `inbox/`); a live watchlist with price alerts (`private_data/alerts.json`); and the walk-forward model ranking at `/predictions`.
+**Every trading morning:** each person opens the app and taps "Log in to Zerodha" (manual login, required by the exchange; the session ends at 06:00 IST).
 
-**CLI:** `python -m research_private.kite login | status | sync-instruments | sync-history TCS INFY | snapshot | stream | daily`
+**Trading flow:** Ticket → **Preview** (risk checks, Zerodha margin calculation, no order sent) → **Confirm** within 90 seconds → order placed, plus a stop-loss (a GTT for delivery, an SL order for intraday). Every attempt goes in the order log. Risk checks:
+- max order value;
+- max orders per day;
+- max position % of the account;
+- circuit band;
+- stop-loss on the correct side of the entry;
+- intraday only if enabled;
+- market orders only during market hours (with market protection).
 
-**Read-only by default.** Order methods are blocked. Placing API orders also needs your static IP registered on the Kite developer console (SEBI/NSE rule since 1 April 2026).
+Position size comes from the risk per trade you set.
+
+**Forecasts** (`/research`, admin only unless `SHARE_RESEARCH_WITH_FAMILY=1`): for each stock and for 5 and 20 days you get:
+- P(up), P(down) and P(beat NIFTY);
+- the expected % move with an 80% range.
+
+Inputs are price and volume, trend, relative strength, decayed news and filing sentiment, and point-in-time corporate events. The probabilities are calibrated on walk-forward folds, and the ranges are widened until about 80% of past outcomes fall inside. The validation table sits next to every forecast.
+
+**AI models:** Anthropic, Gemini and OpenAI can each be switched in `.env.private`. Uses:
+- **Sentiment:** `SENTIMENT_PROVIDER` scores news headlines and filing digests per company. Model-invented tickers are discarded.
+- **Second opinions:** `OVERLAY_PROVIDERS` give their own P(up) and a rationale for the strongest signals and your watchlist.
+
+LLMs can't be back-tested honestly (they've read the future of past dates), so every view is logged and scored **live**. A model gets blend weight only after 60+ matured forecasts with a better Brier score than the quant model.
+
+**Schedule (IST, weekdays):**
+| Time | Job |
+|---|---|
+| 09:10–15:35 | Live prices and alerts |
+| 16:15 | Market data and portfolio sync |
+| hourly at :20 | Sentiment |
+| 18:40 | Claude-in-Chrome capture of your logged-in sites (runs on your computer) |
+| 19:30 | Forecasts and the scoreboard update |
+
+**Daily browser capture:** a scheduled Claude session uses your Chrome (your own Screener and other logins) to collect key ratios for your watchlist, your saved screens' results and tomorrow's events. It saves `Kamao/browser-captures/YYYY-MM-DD.json` to Google Drive. Sync that folder to the VM with `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures`. Screener's terms limit automated use, so the capture is kept small (one visit per page, your watchlist only) and stays in your private research.
+
+**CLI:** `python -m research_private.kite create-admin | login | status | sync-history | snapshot | stream | daily | research [--no-llm] | serve | schedule`

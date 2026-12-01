@@ -1,0 +1,7 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>Check and confirm</h2>
+<table><tr><td>Order</td><td><b>{{ pv.ticket.side }} {{ pv.ticket.qty }} {{ pv.ticket.symbol }}</b> · {{ pv.ticket.order_type }}{% if pv.ticket.price %} @ ₹{{ pv.ticket.price }}{% endif %} · {{ pv.ticket.product }}{% if pv.variety == 'amo' %} · after-market order{% endif %}</td></tr>
+<tr><td>Last price</td><td>₹{{ pv.ltp }}</td></tr><tr><td>Margin needed</td><td>{% if pv.margin %}₹{{ '{:,.0f}'.format(pv.margin) }}{% else %}—{% endif %} (available ₹{{ '{:,.0f}'.format(pv.equity) }})</td></tr>
+<tr><td>Stop-loss / target</td><td>{{ pv.ticket.stop_loss or '—' }} / {{ pv.ticket.target or '—' }}</td></tr></table>
+{% if pv.problems %}<div class="err"><b>Can't place this order:</b><ul>{% for p in pv.problems %}<li>{{ p }}</li>{% endfor %}</ul></div><a class="btn ghost" href="/trade?symbol={{ pv.ticket.symbol|urlencode }}">Edit</a>
+{% else %}<form method="post" action="/trade/confirm"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="confirm_token" value="{{ pv.confirm_token }}">
+<p class="muted">This confirmation is valid for 90 seconds.</p><button class="btn {{ 'red' if pv.ticket.side == 'SELL' }}">Confirm {{ pv.ticket.side|lower }} — send to Zerodha</button></form>{% endif %}</div>{% endblock %}

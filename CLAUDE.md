@@ -23,6 +23,12 @@ disclosures; the owner's private research (Kite data, scoring, prediction engine
 - `research_private/kite/` Kite Connect: daily manual login (never automate credentials/TOTP), encrypted token,
   private DB (`PRIVATE_DATABASE_URL`), read-only unless `KITE_ALLOW_ORDERS=1`, dashboard on 127.0.0.1 only.
   `tests/test_kite_private.py` asserts invplat/ never imports research_private or kiteconnect — keep it passing.
+- Private app users: one admin + sub-admins who must be IMMEDIATE FAMILY (spouse, dependent child, dependent
+  parent) because all accounts share the VM's static IP. Never relax `accounts.FAMILY_RELATIONS`. TOTP is mandatory.
+  Each person trades only their own account (`trading.py`): preview -> one-tap confirm, never auto-execute
+  unless the owner explicitly asks. Keep orders well under 10/second.
+- Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
+  model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).
 
 ## Dev
 - `pip install -r requirements.txt && python -m pytest -q tests` (SQLite); prod is Postgres via docker compose.
