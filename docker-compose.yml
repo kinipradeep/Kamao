@@ -31,6 +31,26 @@ services:
     volumes: [appdata:/data]
     depends_on: {db: {condition: service_healthy}}
 
+  # PRIVATE: Kite Connect research. Host networking so it binds to the VM's 127.0.0.1 only
+  # (reach it with an SSH tunnel). Has its own SQLite DB; the web service never sees it.
+  research:
+    build: .
+    restart: unless-stopped
+    command: python -m research_private.kite serve
+    network_mode: host
+    env_file: .env.private
+    environment: {PRIVATE_DATA_DIR: /private, PRIVATE_HOST: 127.0.0.1}
+    volumes: [privatedata:/private, ./inbox:/app/inbox]
+
+  research-scheduler:
+    build: .
+    restart: unless-stopped
+    command: python -m research_private.kite schedule
+    network_mode: host
+    env_file: .env.private
+    environment: {PRIVATE_DATA_DIR: /private}
+    volumes: [privatedata:/private, ./inbox:/app/inbox]
+
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -39,4 +59,4 @@ services:
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data]
     depends_on: [web]
 
-volumes: {pgdata: {}, appdata: {}, caddydata: {}}
+volumes: {pgdata: {}, appdata: {}, caddydata: {}, privatedata: {}}

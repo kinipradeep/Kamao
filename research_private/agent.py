@@ -66,15 +66,31 @@ def cmd_score(symbols, ltp: dict | None = None, verbose=True) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def load_prices(symbols):
-    from .data import kite
-    prices = {}
-    for s in symbols:
+def load_prices(symbols, sync: bool = True):
+    """Daily candles from the private Kite store. With sync=True (and a valid Kite session)
+    it first tops up any missing days incrementally."""
+    from .kite import sync as ks
+    from .kite.client import NotLoggedIn, get_client
+    kite = None
+    if sync:
         try:
-            prices[s] = kite.history(s)
+            kite = get_client()
+        except NotLoggedIn as e:
+            print(f"[prices] {e}; using stored candles only")
+    prices = {}
+    for s in list(symbols) + [config.BENCHMARK]:
+        try:
+            if kite:
+                ks.sync_history(kite, s, "day")
+            df = ks.candles(s, "day")
+            if not df.empty:
+                prices[s] = df
         except Exception as e:
             print(f"[prices] {s}: {e}")
-    return prices, kite.index_history()
+    bench = prices.pop(config.BENCHMARK, None)
+    if bench is None:
+        raise RuntimeError(f"No candles for benchmark {config.BENCHMARK}: log in and run `sync-history`")
+    return prices, bench
 
 
 def cmd_predict(prices, bench, extra=None):
@@ -121,8 +137,9 @@ def write_report(sections: dict, tag: str) -> str:
 
 def cmd_daily(days=30):
     syms = universe()
-    from .data import kite
-    q = kite.quotes(syms)
+    from .kite import sync as ks
+    from .kite.client import get_client
+    q = ks.quotes(get_client(), syms)
     ltp = dict(zip(q["symbol"], q["ltp"]))
     d = deals_mod.all_deals(days)
     dsum = deals_mod.summarise(d)
@@ -206,7 +223,7 @@ def main(argv=None):
     sub.add_parser("demo")
     a = ap.parse_args(argv)
     if a.cmd == "login":
-        from .data import kite; kite.login_interactive()
+        from .kite.__main__ import cli_login; cli_login()
     elif a.cmd == "deals":
         d = deals_mod.all_deals(a.days)
         print(deals_mod.summarise(d).head(40).to_string(index=False))
@@ -215,8 +232,9 @@ def main(argv=None):
     elif a.cmd == "score":
         cmd_score(a.symbols or fundamentals.available_symbols())
     elif a.cmd == "scan":
-        from .data import kite
-        q = kite.quotes(universe())
+        from .kite import sync as ks
+        from .kite.client import get_client
+        q = ks.quotes(get_client(), universe())
         s = cmd_score([x for x in universe() if x in fundamentals.available_symbols()],
                       dict(zip(q["symbol"], q["ltp"])), verbose=False)
         print(q.merge(s, on="symbol", how="left").sort_values("composite", ascending=False).to_string(index=False))
