@@ -211,3 +211,53 @@ def test_mfa_secret_encrypted_at_rest():
     with Session() as s:
         stored = s.query(User).filter_by(email="enc@kamao.in").one().mfa_secret_enc
     assert secret_of("enc@kamao.in") not in stored
+
+
+def test_installer_created_admin_enrols_authenticator_at_first_login(monkeypatch):
+    """`invplat.cli create-admin` (run by deploy/install.sh): admin exists from install, has no
+    second factor yet, and the first sign-in forces authenticator setup before /admin opens."""
+    from invplat import cli
+    from invplat.db import Consent
+    monkeypatch.setenv("KAMAO_ADMIN_PASSWORD", "installer generated pw 1")
+    cli.main(["create-admin", "Owner@Kamao.in"])
+    assert "KAMAO_ADMIN_PASSWORD" not in os.environ                  # not left lying in the environment
+    with Session() as s:
+        u = s.query(User).filter_by(email="owner@kamao.in").one()
+        assert u.is_admin and not u.mfa_enabled and u.mfa_secret_enc is None
+        purposes = {(c.purpose, c.granted, c.notice_version) for c in s.query(Consent).filter_by(user_id=u.id)}
+    assert purposes == {("account", True, settings.NOTICE_VERSION), ("email_alerts", False, settings.NOTICE_VERSION)}
+
+    c = TestClient(app)
+    r = login(c, "owner@kamao.in", "installer generated pw 1")
+    assert r.headers["location"] == "/mfa/setup"                       # first login -> authenticator setup
+    assert c.get("/admin", follow_redirects=False).status_code == 401  # nothing admin before enrolment
+    assert "data:image/svg+xml;base64," in c.get("/mfa/setup").text
+    r = c.post("/mfa/setup", data={"code": code_for(secret_of("owner@kamao.in")), "token": tok(c, "/mfa/setup")})
+    assert len(re.findall(r'<li class="mono">([0-9a-f-]+)</li>', r.text)) == 10
+    assert "Agent health" in c.get("/admin").text
+
+    # installer re-run: exit code 3, password and authenticator untouched
+    monkeypatch.setenv("KAMAO_ADMIN_PASSWORD", "a different password")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["create-admin", "owner@kamao.in"])
+    assert e.value.code == cli.EXISTS
+    with Session() as s:
+        u = s.query(User).filter_by(email="owner@kamao.in").one()
+        assert u.mfa_enabled and sec.verify_password("installer generated pw 1", u.password_hash)
+
+
+def test_create_admin_rejects_weak_password_and_promotes_existing_user(monkeypatch):
+    from invplat import cli
+    monkeypatch.setenv("KAMAO_ADMIN_PASSWORD", "short")
+    with pytest.raises(SystemExit, match="10 characters"):
+        cli.main(["create-admin", "weak@kamao.in"])
+    with Session() as s:
+        assert s.query(User).filter_by(email="weak@kamao.in").one_or_none() is None
+    c = TestClient(app)
+    signup(c, "member@kamao.in")
+    monkeypatch.delenv("KAMAO_ADMIN_PASSWORD", raising=False)
+    with pytest.raises(SystemExit) as e:                               # existing user: no password prompt
+        cli.main(["create-admin", "member@kamao.in"])
+    assert e.value.code == cli.EXISTS
+    assert c.get("/account").status_code == 401                        # promotion revokes old sessions
+    assert login(c, "member@kamao.in").headers["location"] == "/mfa/setup"

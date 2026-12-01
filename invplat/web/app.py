@@ -19,7 +19,7 @@ from ..db import (AgentRun, BoardRole, Company, Consent, Deal, Event, Filing, Fi
                   Session, Summary, User, Watch, counts, init_db)
 
 HERE = Path(__file__).parent
-NOTICE_VERSION = "2026-12-01"
+NOTICE_VERSION = settings.NOTICE_VERSION
 
 
 @asynccontextmanager

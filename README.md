@@ -51,13 +51,13 @@ sudo bash install.sh                      # then edit /opt/kamao/kamao.env and r
 **Settings:** one file, `/opt/kamao/kamao.env` (template: `deploy/kamao.env.example`). Edit it and run `sudo kamao-update`, which backs up, pulls the latest code, re-applies settings, rebuilds and health-checks.
 
 **After the install:**
-- Sign up on the site, then `cd /opt/kamao && docker compose exec web python -m invplat.cli make-admin you@example.com`. The next sign-in asks you to set up the authenticator.
+- The installer creates the site admin (your email, or `KAMAO_ADMIN_EMAIL`) with a generated password, saved in `/root/kamao-credentials.txt`. Sign in at `/login`: the first sign-in asks you to set up the authenticator. To add an admin later: `docker compose exec web python -m invplat.cli create-admin you@example.com` (new account) or `make-admin` (someone who already signed up).
 - On developers.kite.trade: whitelist the server IPv4 as your static IP, and set every app's redirect URL to `http://127.0.0.1:8765/kite/callback`.
 - Optional off-site backups: configure an `rclone` remote named `kamao-backup` (e.g. Linode Object Storage). The backup script copies to it automatically.
 - Optional daily browser capture: `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures` in root's crontab at 19:15.
 
 ## Admin sign-in (MFA)
-Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On first sign-in after `make-admin`, you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
+Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On an admin's first sign-in (installer-created or after `make-admin`), you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
 
 ## Data sources: what to check on day one
 * **Exchange endpoints change without notice, and the exchanges may block bots.** Watch `/admin` (agent health). If `filings` shows errors, drop exports into `data/inbox/announcements_*.json|csv`, or plug in a licensed feed in `VendorSource` (filings.py). For production, the licensed feed is the right answer.

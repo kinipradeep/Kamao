@@ -194,6 +194,24 @@ private_admin() {
   fi
 }
 
+site_admin() {
+  if grep -q "^Site admin:" "$CREDS" 2>/dev/null; then return; fi
+  local email; email="$(summary "['site_admin_email']")"
+  if [[ -z "$email" ]]; then
+    warn "no CONTACT_EMAIL / KAMAO_ADMIN_EMAIL set: site admin not created (see next steps in $CREDS)"
+    return
+  fi
+  log "Creating the public site admin '$email' (authenticator is set up at first sign-in)"
+  local pw rc=0; pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  compose exec -T -e KAMAO_ADMIN_PASSWORD="$pw" web python -m invplat.cli create-admin "$email" \
+    >/dev/null 2>&1 || rc=$?
+  case $rc in
+    0) SITE_ADMIN_LINE="Site admin:    $email / $pw   (sign in at /login, then scan the QR with your authenticator app)" ;;
+    3) SITE_ADMIN_LINE="Site admin:    $email (account already existed: password unchanged, admin rights on)" ;;
+    *) warn "site admin creation failed (exit $rc); run: docker compose exec web python -m invplat.cli create-admin $email" ;;
+  esac
+}
+
 first_data() {
   log "Loading first data (companies, last 30 days of filings, news). Some sources may block bots; that's OK."
   compose exec -T web python -m invplat.cli companies || warn "company list fetch failed (retried daily)"
@@ -233,6 +251,9 @@ report() {
   if [[ -z "${ADMIN_LINE:-}" || "${ADMIN_LINE:-}" == *"already exists"* ]] && [[ -f "$CREDS" ]]; then
     ADMIN_LINE="$(grep -m1 '^Private app admin:' "$CREDS" || true)"
   fi
+  if [[ -z "${SITE_ADMIN_LINE:-}" && -f "$CREDS" ]]; then
+    SITE_ADMIN_LINE="$(grep -m1 '^Site admin:' "$CREDS" || true)"
+  fi
   local domain; domain="$(summary "['domain']")"
   local kite; kite="$(summary "['kite_configured']")"
   local ai; ai="$(summary "['ai']")"
@@ -242,6 +263,7 @@ report() {
     echo
     echo "Public site:   https://$domain"
     echo "Server IPv4:   $PUBLIC_IP   <- whitelist this as your static IP on developers.kite.trade"
+    if [[ -n "${SITE_ADMIN_LINE:-}" ]]; then echo "$SITE_ADMIN_LINE"; fi
     echo "${ADMIN_LINE:-Private app admin: see earlier copy of this file}"
     if [[ $TAILSCALE == 1 ]]; then
       echo "Private app:   http://$(tailscale ip -4 | head -1):8765  (from any device on your Tailscale network)"
@@ -250,9 +272,14 @@ report() {
     fi
     echo
     echo "Next steps:"
-    echo " 1. Sign up on the public site with your email, then:"
-    echo "      cd $KAMAO_DIR && docker compose exec web python -m invplat.cli make-admin you@example.com"
-    echo "    Your next sign-in will ask you to set up the authenticator app."
+    if [[ -n "${SITE_ADMIN_LINE:-}" ]]; then
+      echo " 1. Sign in at https://$domain/login with the site admin above. The first sign-in shows a QR code:"
+      echo "    scan it in your authenticator app, enter the 6-digit code, and save the 10 recovery codes."
+      echo "    Both apps make the admin set up the authenticator at first sign-in."
+    else
+      echo " 1. Create the site admin:  cd $KAMAO_DIR && docker compose exec web python -m invplat.cli create-admin you@example.com"
+      echo "    Your first sign-in will ask you to set up the authenticator app."
+    fi
     [[ "$kite" == "True" ]] || echo " 2. Add KITE_API_KEY / KITE_API_SECRET to $KAMAO_CONFIG and run: kamao-update"
     echo " 3. On every Kite app set redirect URL: http://127.0.0.1:8765/kite/callback"
     if [[ "$ai" == "[]" ]]; then echo " 4. Add AI keys (Anthropic / Gemini / OpenAI) to $KAMAO_CONFIG and run: kamao-update"; fi
@@ -262,7 +289,7 @@ report() {
     echo "Backups:  $KAMAO_DIR/backups (nightly 02:15)"
   } > "$fd"
   install -m 600 "$fd" "$CREDS" && rm -f "$fd"
-  log "Done. Your details (including the private-app password) are in $CREDS"
+  log "Done. Your details (including the admin passwords) are in $CREDS"
   cat "$CREDS"
 }
 
@@ -288,6 +315,7 @@ main() {
   render_settings
   start_services
   readonly_role
+  site_admin
   private_admin
   if [[ $first == 1 ]]; then first_data; fi
   timers

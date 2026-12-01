@@ -8,6 +8,7 @@
 # <UDF name="domain" label="Domain for the public site (blank = use <ip>.sslip.io; point your A record at the Linode first)" default="" />
 # <UDF name="contact_email" label="Your email (grievance contact + HTTPS notices)" example="you@example.com" />
 # <UDF name="ssh_pubkey" label="Your SSH public key (recommended: disables password and root SSH)" default="" />
+# <UDF name="admin_email" label="Site admin sign-in email (blank = your email above)" default="" />
 # <UDF name="admin_user" label="Private app admin username" default="admin" />
 # <UDF name="site_name" label="Site name" default="Kamao" />
 # <UDF name="tailscale_authkey" label="Tailscale auth key (optional: reach the private app from phones/laptops)" default="" />
@@ -29,6 +30,7 @@ apt-get update -q && apt-get install -yq git curl python3
 export DOMAIN="${DOMAIN:-${domain:-}}"
 export CONTACT_EMAIL="${CONTACT_EMAIL:-${contact_email:-}}"
 export SSH_PUBKEY="${SSH_PUBKEY:-${ssh_pubkey:-}}"
+export KAMAO_ADMIN_EMAIL="${KAMAO_ADMIN_EMAIL:-${admin_email:-}}"
 export KAMAO_ADMIN_USER="${KAMAO_ADMIN_USER:-${admin_user:-admin}}"
 export SITE_NAME="${SITE_NAME:-${site_name:-Kamao}}"
 export TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-${tailscale_authkey:-}}"

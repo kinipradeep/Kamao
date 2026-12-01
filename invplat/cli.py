@@ -8,12 +8,17 @@
   python -m invplat.cli digest
   python -m invplat.cli xbrl                 # fundamentals from data/inbox/xbrl
   python -m invplat.cli schedule             # run everything on a timetable (worker container)
-  python -m invplat.cli make-admin you@example.com
+  python -m invplat.cli create-admin you@example.com  # installer: new admin, password from KAMAO_ADMIN_PASSWORD
+  python -m invplat.cli make-admin you@example.com    # promote an existing signed-up user
   python -m invplat.cli reset-mfa you@example.com     # lost phone + recovery codes
 """
 import argparse
+import getpass
 import logging
-from .db import Session, User, init_db
+import os
+import sys
+from . import security as sec, settings
+from .db import Consent, Session, User, init_db
 from .agents import company_master, digest, filings, flows, fundamentals, news
 
 log = logging.getLogger("invplat")
@@ -40,6 +45,36 @@ def schedule():
     sch.start()
 
 
+EXISTS = 3   # create-admin exit code when the account already exists (installer treats it as "keep")
+
+
+def create_admin(email: str, password: str, name: str = "") -> bool:
+    """Create the site admin with the given password and NO second factor yet: login sends an admin
+    without MFA to /mfa/setup, so the authenticator is enrolled at first sign-in.
+    If the email already exists it is made admin; its password and MFA are left alone. Returns created?"""
+    email = email.strip().lower()
+    if not email or "@" not in email:
+        raise SystemExit("create-admin: give a valid email")
+    with Session() as s:
+        u = s.query(User).filter_by(email=email).one_or_none()
+        if u:
+            if not u.is_admin:
+                u.is_admin, u.session_epoch = True, (u.session_epoch or 0) + 1
+                s.commit()
+            return False
+        if (err := sec.password_problem(password)):
+            raise SystemExit(f"create-admin: {err}")
+        u = User(email=email, name=name.strip()[:120] or None, password_hash=sec.hash_password(password),
+                 is_admin=True, mfa_enabled=False)
+        s.add(u)
+        s.flush()
+        # The owner creates their own account at install time: log it like a sign-up (DPDP), alerts off.
+        s.add(Consent(user_id=u.id, purpose="account", notice_version=settings.NOTICE_VERSION, granted=True))
+        s.add(Consent(user_id=u.id, purpose="email_alerts", notice_version=settings.NOTICE_VERSION, granted=False))
+        s.commit()
+        return True
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="invplat")
@@ -47,6 +82,7 @@ def main(argv=None):
     for c in ("init", "companies", "news", "flows", "digest", "xbrl", "schedule"):
         sub.add_parser(c)
     p = sub.add_parser("filings"); p.add_argument("--days", type=int, default=1)
+    p = sub.add_parser("create-admin"); p.add_argument("email"); p.add_argument("--name", default="")
     p = sub.add_parser("make-admin"); p.add_argument("email")
     p = sub.add_parser("reset-mfa"); p.add_argument("email")
     a = ap.parse_args(argv)
@@ -59,6 +95,17 @@ def main(argv=None):
         case "digest": safe(digest.run)
         case "xbrl": safe(fundamentals.run_inbox)
         case "schedule": schedule()
+        case "create-admin":
+            pw = os.environ.pop("KAMAO_ADMIN_PASSWORD", "")
+            with Session() as s:
+                exists = s.query(User).filter_by(email=a.email.strip().lower()).one_or_none() is not None
+            if not pw and not exists:
+                pw = getpass.getpass("Password (10+ chars): ")
+            if create_admin(a.email, pw, a.name):
+                print("Admin created. Sign in at /login; you'll be asked to set up your authenticator app.")
+            else:
+                print("Account already exists: it is an admin now; password and authenticator unchanged.")
+                sys.exit(EXISTS)
         case "make-admin":
             with Session() as s:
                 u = s.query(User).filter_by(email=a.email.lower()).one()
