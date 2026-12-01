@@ -100,7 +100,7 @@ def test_installer_creates_site_admin_before_private_admin():
     sh = (ROOT / "deploy/install.sh").read_text()
     body = sh[sh.index("\nmain() {"):]
     assert body.index("site_admin") < body.index("private_admin") and "start_services" in body
-    assert "invplat.cli create-admin" in sh and "KAMAO_ADMIN_PASSWORD" in sh
+    assert "invplat.cli create-admin" in sh and "--password-stdin" in sh
     assert 'grep -q "^Site admin:" "$CREDS"' in sh                     # re-runs never reset the password
 
 
@@ -140,3 +140,15 @@ def test_secrets_never_copied_into_images():
     for pattern in (".env", ".env.*", "kamao.env", "backups/", "private_data/", "data/"):
         assert pattern in ignore, pattern
     assert "COPY . ." in (ROOT / "Dockerfile").read_text()               # whole-context copy => ignore file matters
+
+
+def test_installer_keeps_passwords_out_of_logs_and_process_list():
+    sh = (ROOT / "deploy/install.sh").read_text()
+    stack = (ROOT / "deploy/linode-stackscript.sh").read_text()
+    assert 'cat "$CREDS"' not in sh                                    # output is tee'd into the install log
+    assert "KAMAO_ADMIN_PASSWORD" not in sh                            # not via -e / env (visible in ps, inspect)
+    assert sh.count("--password-stdin") == 2                           # site + private admins
+    for script in (sh, stack):
+        assert "chmod 600 /var/log/kamao-install.log" in script
+        assert script.index("chmod 600 /var/log/kamao-install.log") < script.index("tee -a /var/log/kamao-install.log")
+    assert 'install -m 600 "$fd" "$CREDS"' in sh

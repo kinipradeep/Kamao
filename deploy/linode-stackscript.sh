@@ -3,7 +3,9 @@
 # Paste this file into Linode Cloud Manager > StackScripts > Create StackScript
 # (target image: Ubuntu 24.04 LTS), then "Deploy New Linode" from it: fill the form, click Create.
 # The install takes ~10 minutes; follow it with:  tail -f /var/log/kamao-install.log
-# Your login details end up in /root/kamao-credentials.txt
+# Your one-time login details end up in /root/kamao-credentials.txt (root-only; never printed to the log).
+# Fields you fill in below are kept by Linode with the deployment: leave the Kite/AI secrets blank here
+# if you prefer, and add them afterwards in /opt/kamao/kamao.env (then run: sudo kamao-update).
 #
 # <UDF name="domain" label="Domain for the public site (blank = use <ip>.sslip.io; point your A record at the Linode first)" default="" />
 # <UDF name="contact_email" label="Your email (grievance contact + HTTPS notices)" example="you@example.com" />
@@ -21,6 +23,7 @@
 # <UDF name="openai_model" label="OpenAI model name (if using OpenAI)" default="" />
 # <UDF name="branch" label="Git branch" default="main" />
 set -euo pipefail
+( umask 077; touch /var/log/kamao-install.log ); chmod 600 /var/log/kamao-install.log   # root-only log
 exec > >(tee -a /var/log/kamao-install.log) 2>&1
 
 export DEBIAN_FRONTEND=noninteractive

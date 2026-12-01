@@ -402,6 +402,8 @@ def logout_everywhere(request: Request, token: str = Form(""), s=Depends(db), us
 def require_user(user=Depends(current_user)) -> User:
     if not user:
         raise HTTPException(401, "Please log in")
+    if user.must_change_password:
+        raise StepUp("/password")
     return user
 
 
@@ -425,7 +427,47 @@ def require_admin(request: Request, user=Depends(current_user)) -> User:
         request.session.clear()
         request.session.update(pending_uid=user.id, pending_at=_now(), next=request.url.path)
         raise StepUp("/login/mfa" if user.mfa_enabled else "/mfa/setup")
+    if user.must_change_password:
+        raise StepUp("/password")
     return user
+
+
+@app.get("/password", response_class=HTMLResponse)
+def password_form(request: Request, user=Depends(current_user)):
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    return render(request, "password.html", user, error=None, forced=user.must_change_password)
+
+
+@app.post("/password")
+def change_password(request: Request, current: str = Form(""), new: str = Form(""), confirm: str = Form(""),
+                    token: str = Form(""), s=Depends(db), user=Depends(current_user)):
+    """Change password. Forced once for installer-created admins (their first password is stored in a
+    root-only file on the server, so it must stop working). Signs out every other session."""
+    check_csrf(request, token)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    throttle(f"pw:{user.id}", limit=6, window=600)
+    err = None
+    if not sec.verify_password(current, user.password_hash):
+        err = "Your current password is incorrect."
+    elif new != confirm:
+        err = "The new passwords don't match."
+    elif new == current:
+        err = "Choose a password different from the current one."
+    else:
+        err = sec.password_problem(new)
+    if err:
+        return render(request, "password.html", user, error=err, forced=user.must_change_password)
+    u = s.get(User, user.id)
+    u.password_hash, u.must_change_password = sec.hash_password(new), False
+    u.session_epoch = (u.session_epoch or 0) + 1
+    s.commit()
+    mfa_at = request.session.get("mfa_at")
+    start_session(request, u, mfa=bool(mfa_at))
+    if mfa_at:
+        request.session["mfa_at"] = mfa_at            # keep the second factor just verified
+    return RedirectResponse("/admin" if u.is_admin else "/account", status_code=303)
 
 
 @app.get("/account", response_class=HTMLResponse)

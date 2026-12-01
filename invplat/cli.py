@@ -8,7 +8,7 @@
   python -m invplat.cli digest
   python -m invplat.cli xbrl                 # fundamentals from data/inbox/xbrl
   python -m invplat.cli schedule             # run everything on a timetable (worker container)
-  python -m invplat.cli create-admin you@example.com  # installer: new admin, password from KAMAO_ADMIN_PASSWORD
+  python -m invplat.cli create-admin you@example.com  # new admin; password prompted (installer: --password-stdin)
   python -m invplat.cli make-admin you@example.com    # promote an existing signed-up user
   python -m invplat.cli reset-mfa you@example.com     # lost phone + recovery codes
 """
@@ -64,8 +64,10 @@ def create_admin(email: str, password: str, name: str = "") -> bool:
             return False
         if (err := sec.password_problem(password)):
             raise SystemExit(f"create-admin: {err}")
+        # must_change_password: the generated password sits in /root/kamao-credentials.txt, so it is
+        # single-use: after the authenticator is set up, the admin must choose their own password.
         u = User(email=email, name=name.strip()[:120] or None, password_hash=sec.hash_password(password),
-                 is_admin=True, mfa_enabled=False)
+                 is_admin=True, mfa_enabled=False, must_change_password=True)
         s.add(u)
         s.flush()
         # The owner creates their own account at install time: log it like a sign-up (DPDP), alerts off.
@@ -83,6 +85,7 @@ def main(argv=None):
         sub.add_parser(c)
     p = sub.add_parser("filings"); p.add_argument("--days", type=int, default=1)
     p = sub.add_parser("create-admin"); p.add_argument("email"); p.add_argument("--name", default="")
+    p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
     p = sub.add_parser("make-admin"); p.add_argument("email")
     p = sub.add_parser("reset-mfa"); p.add_argument("email")
     a = ap.parse_args(argv)
@@ -96,10 +99,10 @@ def main(argv=None):
         case "xbrl": safe(fundamentals.run_inbox)
         case "schedule": schedule()
         case "create-admin":
-            pw = os.environ.pop("KAMAO_ADMIN_PASSWORD", "")
+            pw = sys.stdin.readline().strip() if a.password_stdin else os.environ.pop("KAMAO_ADMIN_PASSWORD", "")
             with Session() as s:
                 exists = s.query(User).filter_by(email=a.email.strip().lower()).one_or_none() is not None
-            if not pw and not exists:
+            if not pw and not exists and not a.password_stdin:
                 pw = getpass.getpass("Password (10+ chars): ")
             if create_admin(a.email, pw, a.name):
                 print("Admin created. Sign in at /login; you'll be asked to set up your authenticator app.")

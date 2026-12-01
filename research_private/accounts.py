@@ -28,7 +28,9 @@ def _hash(pw: str) -> str:
 
 
 def create_user(username: str, password: str, role: str, relation: str | None = None,
-                display_name: str | None = None) -> PrivateUser:
+                display_name: str | None = None, must_change: bool = False) -> PrivateUser:
+    """must_change=True for passwords someone else knows (installer-generated, or the temporary one the
+    admin gives a family member): after their authenticator is set up they must choose their own."""
     init_db()
     if role not in ("admin", "subadmin"):
         raise NotAllowed("role must be admin or subadmin")
@@ -40,10 +42,25 @@ def create_user(username: str, password: str, role: str, relation: str | None = 
         if s.scalar(select(PrivateUser.id).where(PrivateUser.username == username.lower())):
             raise NotAllowed("Username taken")
         u = PrivateUser(username=username.lower(), password_hash=_hash(password), role=role,
-                        relation="self" if role == "admin" else relation, display_name=display_name)
+                        relation="self" if role == "admin" else relation, display_name=display_name,
+                        must_change_password=must_change)
         s.add(u)
         s.commit()
         return u
+
+
+def change_password(user_id: int, current: str, new: str) -> None:
+    """Own password change; signs out the user's other sessions."""
+    with Session() as s:
+        u = s.get(PrivateUser, user_id)
+        if not u or not bcrypt.checkpw(current.encode()[:72], u.password_hash.encode()):
+            raise NotAllowed("Your current password is incorrect")
+        if new == current:
+            raise NotAllowed("Choose a password different from the current one")
+        u.password_hash = _hash(new)
+        u.must_change_password = False
+        u.session_epoch = (u.session_epoch or 0) + 1
+        s.commit()
 
 
 def verify_password(username: str, password: str) -> PrivateUser | None:

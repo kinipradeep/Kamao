@@ -19,6 +19,6 @@ label{display:block;margin:8px 0}.row{display:grid;grid-template-columns:repeat(
 {% if me.role == 'admin' %}<a href="/learning">Learning</a>{% endif %}
 {% if me.role == 'admin' %}<a href="/captures">Daily capture</a><a href="/admin">Family &amp; limits</a>{% endif %}
 <span class="sp">{{ me.display_name or me.username }} ({{ me.role }})</span>
-<form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form></header>{% endif %}
+<a href="/password">Password</a><form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form></header>{% endif %}
 <main>{% block body %}{% endblock %}
 <p class="muted">Personal use only. Each person's Zerodha data is their own; nothing here is shared or published. Forecasts are probabilities from models, not advice.</p></main></body></html>

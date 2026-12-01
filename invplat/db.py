@@ -151,6 +151,7 @@ class User(Base):
     mfa_last_step: Mapped[int | None] = mapped_column(Integer)         # replay protection
     recovery_hashes: Mapped[list] = mapped_column(JSON, default=list)  # HMAC-SHA256 of one-time codes
     session_epoch: Mapped[int] = mapped_column(Integer, default=0)     # bump to revoke all sessions
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)  # installer-generated password
 
 
 class AuthAttempt(Base):
@@ -193,6 +194,7 @@ class AgentRun(Base):
 _NEW_USER_COLUMNS = {   # columns added after Phase 1; added in place on existing databases
     "mfa_enabled": "BOOLEAN DEFAULT FALSE", "mfa_secret_enc": "TEXT", "mfa_last_step": "INTEGER",
     "recovery_hashes": "JSON", "session_epoch": "INTEGER DEFAULT 0",
+    "must_change_password": "BOOLEAN DEFAULT FALSE",
 }
 
 

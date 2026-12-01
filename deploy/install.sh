@@ -186,9 +186,10 @@ private_admin() {
   if grep -q "^Private app admin:" "$CREDS" 2>/dev/null; then return; fi
   log "Creating the private-app admin '$user'"
   local pw; pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
-  if compose exec -T -e KAMAO_ADMIN_PASSWORD="$pw" research python -m research_private.kite create-admin "$user" \
+  # password goes in on stdin: never on a command line (visible in `ps`) or in an environment variable
+  if printf '%s\n' "$pw" | compose exec -T research python -m research_private.kite create-admin "$user" --password-stdin \
        >/dev/null 2>&1; then
-    ADMIN_LINE="Private app admin: $user / $pw   (change nothing here; scan the QR on first sign-in)"
+    ADMIN_LINE="Private app admin: $user / $pw   (one-time: scan the QR, then choose your own password)"
   else
     ADMIN_LINE="Private app admin: already exists (password unchanged)"
   fi
@@ -203,10 +204,10 @@ site_admin() {
   fi
   log "Creating the public site admin '$email' (authenticator is set up at first sign-in)"
   local pw rc=0; pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
-  compose exec -T -e KAMAO_ADMIN_PASSWORD="$pw" web python -m invplat.cli create-admin "$email" \
+  printf '%s\n' "$pw" | compose exec -T web python -m invplat.cli create-admin "$email" --password-stdin \
     >/dev/null 2>&1 || rc=$?
   case $rc in
-    0) SITE_ADMIN_LINE="Site admin:    $email / $pw   (sign in at /login, then scan the QR with your authenticator app)" ;;
+    0) SITE_ADMIN_LINE="Site admin:    $email / $pw   (one-time: scan the QR at /login, then choose your own password)" ;;
     3) SITE_ADMIN_LINE="Site admin:    $email (account already existed: password unchanged, admin rights on)" ;;
     *) warn "site admin creation failed (exit $rc); run: docker compose exec web python -m invplat.cli create-admin $email" ;;
   esac
@@ -289,8 +290,10 @@ report() {
     echo "Backups:  $KAMAO_DIR/backups (nightly 02:15)"
   } > "$fd"
   install -m 600 "$fd" "$CREDS" && rm -f "$fd"
-  log "Done. Your details (including the admin passwords) are in $CREDS"
-  cat "$CREDS"
+  # Never print the file: this output is also written to the install log.
+  log "Done. Read your sign-in details with:  sudo cat $CREDS"
+  echo "The passwords there are one-time: each app asks you to choose your own after setting up the authenticator."
+  echo "Once you've signed in to both, delete the file:  sudo shred -u $CREDS"
 }
 
 main() {
@@ -322,4 +325,7 @@ main() {
   report
 }
 
+if [[ "$KAMAO_DRY_RUN" != 1 ]]; then
+  ( umask 077; touch /var/log/kamao-install.log ); chmod 600 /var/log/kamao-install.log   # root-only, even if it existed
+fi
 main "$@" 2>&1 | { if [[ "$KAMAO_DRY_RUN" == 1 ]]; then cat; else tee -a /var/log/kamao-install.log; fi; }

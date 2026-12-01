@@ -234,7 +234,21 @@ def test_installer_created_admin_enrols_authenticator_at_first_login(monkeypatch
     assert "data:image/svg+xml;base64," in c.get("/mfa/setup").text
     r = c.post("/mfa/setup", data={"code": code_for(secret_of("owner@kamao.in")), "token": tok(c, "/mfa/setup")})
     assert len(re.findall(r'<li class="mono">([0-9a-f-]+)</li>', r.text)) == 10
-    assert "Agent health" in c.get("/admin").text
+    # the generated password (kept in /root/kamao-credentials.txt) is one-time: change it before anything else
+    assert c.get("/admin", follow_redirects=False).headers["location"] == "/password"
+    assert c.get("/account", follow_redirects=False).headers["location"] == "/password"
+    assert "Choose your own password" in c.get("/password").text
+    bad = c.post("/password", data={"current": "wrong one here", "new": "my own password 7", "confirm": "my own password 7",
+                                    "token": tok(c, "/password")})
+    assert "incorrect" in bad.text
+    same = c.post("/password", data={"current": "installer generated pw 1", "new": "installer generated pw 1",
+                                     "confirm": "installer generated pw 1", "token": tok(c, "/password")})
+    assert "different" in same.text
+    r = c.post("/password", data={"current": "installer generated pw 1", "new": "my own password 7",
+                                  "confirm": "my own password 7", "token": tok(c, "/password")}, follow_redirects=False)
+    assert r.headers["location"] == "/admin"
+    assert "Agent health" in c.get("/admin").text                     # MFA kept: no second prompt
+    assert login(TestClient(app), "owner@kamao.in", "installer generated pw 1").status_code == 200   # old one dead
 
     # installer re-run: exit code 3, password and authenticator untouched
     monkeypatch.setenv("KAMAO_ADMIN_PASSWORD", "a different password")
@@ -243,7 +257,26 @@ def test_installer_created_admin_enrols_authenticator_at_first_login(monkeypatch
     assert e.value.code == cli.EXISTS
     with Session() as s:
         u = s.query(User).filter_by(email="owner@kamao.in").one()
-        assert u.mfa_enabled and sec.verify_password("installer generated pw 1", u.password_hash)
+        assert u.mfa_enabled and sec.verify_password("my own password 7", u.password_hash)
+
+
+def test_password_page_needs_full_sign_in_and_stdin_create(monkeypatch):
+    """Holding only the generated password (no authenticator) never reaches the password change."""
+    import io
+    from invplat import cli
+    monkeypatch.setattr("sys.stdin", io.StringIO("stdin generated pw 22\n"))
+    cli.main(["create-admin", "stdin@kamao.in", "--password-stdin"])
+    with Session() as s:
+        u = s.query(User).filter_by(email="stdin@kamao.in").one()
+        assert u.must_change_password and sec.verify_password("stdin generated pw 22", u.password_hash)
+    c = TestClient(app)
+    login(c, "stdin@kamao.in", "stdin generated pw 22")               # password OK, MFA pending
+    assert c.get("/password", follow_redirects=False).headers["location"] == "/login"
+    r = c.post("/password", data={"current": "stdin generated pw 22", "new": "attacker pw 12345",
+                                  "confirm": "attacker pw 12345", "token": tok(c, "/login")}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    with Session() as s:
+        assert sec.verify_password("stdin generated pw 22", s.query(User).filter_by(email="stdin@kamao.in").one().password_hash)
 
 
 def test_create_admin_rejects_weak_password_and_promotes_existing_user(monkeypatch):
