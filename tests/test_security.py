@@ -72,7 +72,8 @@ def test_admin_requires_mfa_enrolment_then_code_and_step_up():
     secret = secret_of("admin@kamao.in")
     bad = c.post("/mfa/setup", data={"code": "000000", "token": tok(c, "/mfa/setup")})
     assert "didn't match" in html.unescape(bad.text)
-    r = c.post("/mfa/setup", data={"code": code_for(secret), "token": tok(c, "/mfa/setup")})
+    enrol_code = code_for(secret)
+    r = c.post("/mfa/setup", data={"code": enrol_code, "token": tok(c, "/mfa/setup")})
     codes = re.findall(r'<li class="mono">([0-9a-f-]+)</li>', r.text)
     assert len(codes) == 10
     assert "Agent health" in c.get("/admin").text             # fresh MFA -> admin works
@@ -83,7 +84,8 @@ def test_admin_requires_mfa_enrolment_then_code_and_step_up():
     assert r.headers["location"] == "/login/mfa"
     assert c2.get("/admin", follow_redirects=False).status_code == 401
     # replay of the code used at enrolment is rejected
-    r = c2.post("/login/mfa", data={"code": code_for(secret), "token": tok(c2, "/login/mfa")})
+    # (the exact code used: recomputing could cross a 30 s boundary and yield a fresh, valid code)
+    r = c2.post("/login/mfa", data={"code": enrol_code, "token": tok(c2, "/login/mfa")})
     assert "didn't work" in html.unescape(r.text)
     # recovery code works exactly once
     r = c2.post("/login/mfa", data={"code": codes[0], "token": tok(c2, "/login/mfa")}, follow_redirects=False)
