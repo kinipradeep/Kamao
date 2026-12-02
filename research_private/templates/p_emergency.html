@@ -1,0 +1,2 @@
+<div class="card"><h3>Emergency stop</h3><p class="muted">Switches trading off on every linked Zerodha account at once and blocks confirming any order already previewed. Stop/target orders already placed for existing positions stay in place. The admin turns trading back on per account.</p>
+<form method="post" action="/admin/emergency-stop"><input type="hidden" name="token" value="{{ csrf }}"><label>Reason (logged)<input name="reason" maxlength="200"></label><button class="btn red">Stop all trading</button></form></div>

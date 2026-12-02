@@ -56,13 +56,16 @@ def test_render_generates_split_private_files(repo):
 def test_rerun_keeps_secrets_but_applies_new_settings(repo):
     render_env.render(repo, None, "198.51.100.7", False, {})
     first = {**parse(repo / ".env"), **parse(repo / ".env.private")}
-    out = render_env.render(repo, None, "198.51.100.7", True, {"SITE_NAME": "Kamao Research", "SECRET_KEY": "x" * 40})
+    out = render_env.render(repo, None, "198.51.100.7", True, {"SITE_NAME": "Kamao Research", "SECRET_KEY": "x" * 40},
+                            "https://kamao.tail1234.ts.net:8443")
     second = {**parse(repo / ".env"), **parse(repo / ".env.private")}
     for k in render_env.SECRETS:
         assert first[k] == second[k], k                                  # never rotated by a re-run
     assert out["generated"] == []
     assert second["SITE_NAME"] == "Kamao Research"
-    assert second["PRIVATE_HOST"] == "0.0.0.0" and "100.64.0.0/10" in second["PRIVATE_ALLOWED_NETS"]
+    assert second["PRIVATE_HOST"] == "127.0.0.1"                         # behind tailscale serve, never 0.0.0.0
+    assert "100.64.0.0/10" in second["PRIVATE_ALLOWED_NETS"] and "fd7a:115c:a1e0::/48" in second["PRIVATE_ALLOWED_NETS"]
+    assert second["PRIVATE_PUBLIC_URL"] == "https://kamao.tail1234.ts.net:8443" and out["private_url"]
 
 
 @pytest.mark.parametrize("bad, msg", [({"KITE_ALLOW_ORDERS": "2"}, "KITE_ALLOW_ORDERS"),
@@ -70,6 +73,7 @@ def test_rerun_keeps_secrets_but_applies_new_settings(repo):
                                       ({"DOMAIN": "evil.com;rm -rf /"}, "DOMAIN"),
                                       ({"KAMAO_ADMIN_USER": "Root User"}, "KAMAO_ADMIN_USER"),
                                       ({"KAMAO_ADMIN_EMAIL": "admin at kamao"}, "KAMAO_ADMIN_EMAIL"),
+                                      ({"KAMAO_BACKUP_AGE_RECIPIENT": "ssh-rsa AAAA"}, "KAMAO_BACKUP_AGE_RECIPIENT"),
                                       ({"SITE_NAME": "two\nlines"}, "single line")])
 def test_validation(repo, bad, msg):
     with pytest.raises(SystemExit, match=msg):
@@ -152,3 +156,24 @@ def test_installer_keeps_passwords_out_of_logs_and_process_list():
         assert "chmod 600 /var/log/kamao-install.log" in script
         assert script.index("chmod 600 /var/log/kamao-install.log") < script.index("tee -a /var/log/kamao-install.log")
     assert 'install -m 600 "$fd" "$CREDS"' in sh
+
+
+def test_backup_recipient_and_private_url_handling(repo):
+    pub = "age1" + "q" * 58
+    out = render_env.render(repo, None, "203.0.113.10", False, {"KAMAO_BACKUP_AGE_RECIPIENT": pub},
+                            "https://kamao.tail1234.ts.net:8443")
+    assert out["backup_encrypted"] is True
+    pub_env, priv_env = parse(repo / ".env"), parse(repo / ".env.private")
+    assert "KAMAO_BACKUP_AGE_RECIPIENT" not in pub_env and "KAMAO_BACKUP_AGE_RECIPIENT" not in priv_env
+    assert priv_env["PRIVATE_PUBLIC_URL"] == ""                          # no Tailscale -> no phone URL
+    with pytest.raises(SystemExit, match="PRIVATE_PUBLIC_URL"):
+        render_env.render(repo, None, "203.0.113.10", True, {}, "http://kamao.ts.net:8443")
+
+
+def test_installer_tailscale_https_and_breakglass_wiring():
+    sh = (ROOT / "deploy/install.sh").read_text()
+    assert "tailscale serve --bg --https=8443 http://127.0.0.1:8765" in sh and "timeout 45 tailscale serve" in sh
+    assert "port 8765" not in sh.split("firewall()")[1].split("}")[0]          # private port never opened
+    assert "kamao-breakglass" in sh and " age" in sh.split("apt-get install -yq ca-certificates")[1].split("\n")[0]
+    bg = (ROOT / "deploy/breakglass.sh").read_text()
+    assert "EUID -eq 0" in bg and "logger -t kamao-breakglass" in bg

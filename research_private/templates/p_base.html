@@ -14,10 +14,10 @@ label{display:block;margin:8px 0}.row{display:grid;grid-template-columns:repeat(
 .btn.red{background:#a12a2a}.btn.ghost{background:#e7f3ee;color:#0b6e4f}.link{background:none;border:0;color:#cfe7dd;cursor:pointer;font:inherit}
 .big{font-size:22px;font-weight:700}code{font-size:13px}.narrow{max-width:420px;margin:30px auto}
 </style></head><body>
-{% if me %}<header><b>Kamao private</b><a href="/">Home</a><a href="/trade">Trade</a><a href="/orders">Orders</a>
+{% if me %}<header><b>Kamao private</b>{% if me.role == 'breakglass' %}<a href="/breakglass">Break-glass</a>{% else %}<a href="/">Home</a><a href="/trade">Trade</a><a href="/orders">Orders</a>
 {% if me.role == 'admin' or research %}<a href="/review">Review holdings</a><a href="/ideas">Ideas</a><a href="/research">Forecasts</a>{% endif %}
 {% if me.role == 'admin' %}<a href="/learning">Learning</a>{% endif %}
-{% if me.role == 'admin' %}<a href="/captures">Daily capture</a><a href="/admin">Family &amp; limits</a>{% endif %}
+{% if me.role == 'admin' %}<a href="/captures">Daily capture</a><a href="/admin">Family &amp; limits</a>{% endif %}{% endif %}
 <span class="sp">{{ me.display_name or me.username }} ({{ me.role }})</span>
 <a href="/password">Password</a><form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form></header>{% endif %}
 <main>{% block body %}{% endblock %}

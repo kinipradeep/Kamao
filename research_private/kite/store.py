@@ -22,7 +22,7 @@ class PrivateUser(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True)
     display_name: Mapped[str | None] = mapped_column(String(120))
-    role: Mapped[str] = mapped_column(String(16))                       # admin | subadmin
+    role: Mapped[str] = mapped_column(String(16))                       # admin | subadmin | breakglass
     relation: Mapped[str | None] = mapped_column(String(32))            # self, spouse, dependent_child, dependent_parent
     password_hash: Mapped[str] = mapped_column(String(128))
     totp_secret_enc: Mapped[str | None] = mapped_column(Text)
@@ -32,6 +32,21 @@ class PrivateUser(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)   # temporary / generated password
+    recovery_hashes: Mapped[list | None] = mapped_column(JSON, default=list)      # one-time MFA recovery codes
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))  # break-glass window
+
+
+class AdminAudit(Base):
+    """Who changed what in the private app: people, Zerodha links, limits, recovery, break-glass.
+    actor_id is None for actions taken by root on the server (CLI)."""
+    __tablename__ = "admin_audit"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    actor_id: Mapped[int | None] = mapped_column(Integer)
+    actor: Mapped[str] = mapped_column(String(64))          # username, or "root (server CLI)"
+    action: Mapped[str] = mapped_column(String(48))
+    target_user_id: Mapped[int | None] = mapped_column(Integer)
+    detail: Mapped[str | None] = mapped_column(Text)
 
 
 class KiteAccount(Base):
@@ -220,10 +235,17 @@ class LatestTick(Base):
     at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+_NEW_USER_COLUMNS = {   # added after the first release; created in place on existing databases
+    "must_change_password": "BOOLEAN DEFAULT FALSE", "recovery_hashes": "JSON",
+    "expires_at": "TIMESTAMP WITH TIME ZONE",
+}
+
+
 def init_db():
     from sqlalchemy import inspect, text
     Base.metadata.create_all(engine)
     have = {c["name"] for c in inspect(engine).get_columns("private_users")}
-    if "must_change_password" not in have:            # added after the first release
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE private_users ADD COLUMN must_change_password BOOLEAN DEFAULT FALSE"))
+    with engine.begin() as conn:
+        for col, ddl in _NEW_USER_COLUMNS.items():
+            if col not in have:
+                conn.execute(text(f"ALTER TABLE private_users ADD COLUMN {col} {ddl}"))

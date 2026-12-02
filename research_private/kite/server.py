@@ -1,9 +1,10 @@
 """Private app — the admin and close-family sub-admins only.
 
-Reach it over an SSH tunnel (ssh -L 8765:127.0.0.1:8765 you@vm) or your Tailscale network; it
-refuses every other source IP. Everyone signs in with a password AND an authenticator code.
+Reach it over an SSH tunnel (ssh -L 8765:127.0.0.1:8765 you@vm) or, on your Tailscale network, at
+https://<vm>.ts.net:8443 (tailscale serve -> 127.0.0.1:8765); it refuses every other source IP. Everyone signs in with a password AND an authenticator code.
 Each person trades only their own Zerodha account. Kite data shown here is each person's own.
-Register http://127.0.0.1:8765/kite/callback as the redirect URL on every Kite app.
+Kite redirect URL: http://127.0.0.1:8765/kite/callback (SSH tunnel) or https://<vm>.ts.net:8443/kite/callback
+(phones; Kite only accepts https or 127.0.0.1). The admin page shows both.
 """
 from __future__ import annotations
 import ipaddress
@@ -112,15 +113,36 @@ def signed_in(request: Request) -> PrivateUser:
         raise LoginRequired()
     with Session() as s:
         u = s.get(PrivateUser, uid)
-    if not u or not u.active or request.session.get("ep") != (u.session_epoch or 0):
+    if not u or not accounts.usable(u) or request.session.get("ep") != (u.session_epoch or 0):
         request.session.clear()
-        raise LoginRequired()
+        raise LoginRequired()            # also ends a break-glass session the moment its window closes
     return u
 
 
+class BreakGlassOnly(Exception):
+    pass
+
+
+@app.exception_handler(BreakGlassOnly)
+def _to_breakglass(request: Request, exc: BreakGlassOnly):
+    return RedirectResponse("/breakglass", status_code=303)
+
+
 def me(u: PrivateUser = Depends(signed_in)) -> PrivateUser:
+    """Everyday pages. The break-glass account never gets these (no trading, Zerodha or research)."""
+    if u.role == "breakglass":
+        raise BreakGlassOnly()
     if u.must_change_password:
         raise PasswordChangeRequired()
+    return u
+
+
+def recovery_operator(u: PrivateUser = Depends(signed_in)) -> PrivateUser:
+    """Account recovery + emergency stop: the admin, or break-glass during its window."""
+    if u.must_change_password:
+        raise PasswordChangeRequired()
+    if u.role not in ("admin", "breakglass"):
+        raise HTTPException(403, "Admin only")
     return u
 
 
@@ -185,7 +207,7 @@ def mfa(request: Request, code: str = Form(""), token: str = Form("")):
     if not uid:
         return RedirectResponse("/login", 303)
     throttle(f"mfa:{uid}")
-    if not accounts.check_totp(uid, code):
+    if not (accounts.check_totp(uid, code) or accounts.use_recovery_code(uid, code)):
         return render(request, "p_mfa.html", error="That code didn't work")
     _finish(request, uid)
     return RedirectResponse("/", 303)
@@ -226,7 +248,11 @@ def mfa_setup(request: Request, code: str = Form(""), token: str = Form("")):
     if not accounts.check_totp(uid, code, enrol=True):
         return RedirectResponse("/mfa/setup", 303)
     _finish(request, uid)
-    return RedirectResponse("/", 303)
+    with Session() as s:
+        u = s.get(PrivateUser, uid)
+    if u.role == "breakglass":
+        return RedirectResponse("/breakglass", 303)
+    return render(request, "p_recovery.html", u, codes=accounts.new_recovery_codes(uid))
 
 
 @app.get("/password", response_class=HTMLResponse)
@@ -469,9 +495,10 @@ def captures(request: Request, u: PrivateUser = Depends(admin_only)):
 def admin_page(request: Request, u: PrivateUser = Depends(admin_only)):
     with Session() as s:
         accts = {a.owner_id: a for a in s.scalars(select(KiteAccount))}
-    return render(request, "p_admin.html", u, users=accounts.users(), accts=accts,
-                  redirect_url=(ru := str(request.base_url).rstrip("/") + "/kite/callback"),
-                  redirect_ok=ru.startswith(("https://", "http://127.0.0.1")))   # Kite's redirect URL rule
+    return render(request, "p_admin.html", u, users=[x for x in accounts.users() if x.role != "breakglass"],
+                  accts=accts, audit=accounts.recent_audit(30), bg_used=accounts.breakglass_events_since(7),
+                  phone_redirect=(settings.PRIVATE_PUBLIC_URL + "/kite/callback") if settings.PRIVATE_PUBLIC_URL else "",
+                  tunnel_redirect=f"http://127.0.0.1:{settings.PRIVATE_PORT}/kite/callback")
 
 
 @app.post("/admin/users")
@@ -479,7 +506,8 @@ def add_subadmin(request: Request, token: str = Form(""), username: str = Form(.
                  relation: str = Form(...), display_name: str = Form(""), u: PrivateUser = Depends(admin_only)):
     check_csrf(request, token)
     try:
-        accounts.create_user(username, password, "subadmin", relation, display_name or None, must_change=True)
+        accounts.create_user(username, password, "subadmin", relation, display_name or None, must_change=True,
+                             actor=u)
     except accounts.NotAllowed as e:
         return render(request, "p_msg.html", u, msg=str(e))
     return RedirectResponse("/admin", 303)
@@ -513,20 +541,72 @@ def update_limits(request: Request, acct_id: int, token: str = Form(""), trading
         a.max_position_pct = max(0.0, min(max_position_pct, 100.0))
         a.risk_per_trade_pct = max(0.0, min(risk_per_trade_pct, 5.0))
         a.allow_intraday = allow_intraday == "yes"
+        accounts.audit(s, u, "limits", a.owner_id,
+                       f"{a.label}: trading={'on' if a.trading_enabled else 'off'} max_order={a.max_order_value:.0f} "
+                       f"orders/day={a.max_orders_per_day} position%={a.max_position_pct} risk%={a.risk_per_trade_pct} "
+                       f"intraday={'on' if a.allow_intraday else 'off'}")
         s.commit()
     return RedirectResponse("/admin", 303)
 
 
+def _back(u: PrivateUser) -> str:
+    return "/breakglass" if u.role == "breakglass" else "/admin"
+
+
 @app.post("/admin/users/{uid}/deactivate")
-def deactivate(request: Request, uid: int, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+def deactivate(request: Request, uid: int, token: str = Form(""), u: PrivateUser = Depends(recovery_operator)):
     check_csrf(request, token)
-    with Session() as s:
-        x = s.get(PrivateUser, uid)
-        if x and x.role == "subadmin":
-            x.active = False
-            x.session_epoch = (x.session_epoch or 0) + 1
-            a = s.scalar(select(KiteAccount).where(KiteAccount.owner_id == uid))
-            if a:
-                a.trading_enabled = False
-            s.commit()
-    return RedirectResponse("/admin", 303)
+    try:
+        accounts.set_active(uid, False, u)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return RedirectResponse(_back(u), 303)
+
+
+@app.post("/admin/users/{uid}/reactivate")
+def reactivate(request: Request, uid: int, token: str = Form(""), u: PrivateUser = Depends(recovery_operator)):
+    check_csrf(request, token)
+    try:
+        accounts.set_active(uid, True, u)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return RedirectResponse(_back(u), 303)
+
+
+@app.post("/admin/users/{uid}/reset-mfa")
+def reset_user_mfa(request: Request, uid: int, token: str = Form(""), u: PrivateUser = Depends(recovery_operator)):
+    check_csrf(request, token)
+    try:
+        accounts.reset_mfa(uid, u)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return render(request, "p_msg.html", u, msg="Authenticator removed. They set up a new one at their next sign-in.")
+
+
+@app.post("/admin/users/{uid}/temp-password")
+def temp_user_password(request: Request, uid: int, token: str = Form(""), u: PrivateUser = Depends(recovery_operator)):
+    check_csrf(request, token)
+    try:
+        pw = accounts.set_temp_password(uid, u)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return render(request, "p_msg.html", u, msg=f"Temporary password (shown once; tell them in person or by phone): "
+                                                f"{pw} — they must replace it after signing in.")
+
+
+@app.post("/admin/emergency-stop")
+def emergency_stop(request: Request, token: str = Form(""), reason: str = Form(""),
+                   u: PrivateUser = Depends(recovery_operator)):
+    check_csrf(request, token)
+    n = accounts.emergency_stop(u, reason[:200])
+    return render(request, "p_msg.html", u, msg=f"Trading switched off on {n} account(s). Pending previews can no "
+                                                f"longer be confirmed. Protective stop/target orders already placed "
+                                                f"stay in place. The admin can switch trading back on per account.")
+
+
+@app.get("/breakglass", response_class=HTMLResponse)
+def breakglass_page(request: Request, u: PrivateUser = Depends(recovery_operator)):
+    if u.role != "breakglass":
+        return RedirectResponse("/admin", 303)
+    return render(request, "p_breakglass.html", u, users=[x for x in accounts.users() if x.role != "breakglass"],
+                  audit=accounts.recent_audit(30), expires=accounts._aware(u.expires_at))

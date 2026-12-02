@@ -1,0 +1,5 @@
+{% extends "p_base.html" %}{% block body %}<div class="card narrow"><h2>Save your recovery codes</h2>
+<p>If you lose your phone, each of these codes signs you in once instead of the authenticator. Write them down or keep them in a password manager. They are shown only now.</p>
+<ul>{% for c in codes %}<li><code class="mono">{{ c }}</code></li>{% endfor %}</ul>
+<p class="muted">Used them all or lost them? The admin, or root on the server, can reset your authenticator.</p>
+<a class="btn" href="/">I've saved them, continue</a></div>{% endblock %}

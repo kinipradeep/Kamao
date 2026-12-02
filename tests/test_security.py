@@ -296,3 +296,16 @@ def test_create_admin_rejects_weak_password_and_promotes_existing_user(monkeypat
     assert e.value.code == cli.EXISTS
     assert c.get("/account").status_code == 401                        # promotion revokes old sessions
     assert login(c, "member@kamao.in").headers["location"] == "/mfa/setup"
+
+
+def test_root_reset_password_is_temporary(capsys):
+    """Break-glass for the public site: root prints a temporary password that must be replaced."""
+    from invplat import cli
+    c = TestClient(app)
+    signup(c, "forgot@kamao.in")
+    cli.main(["reset-password", "forgot@kamao.in"])
+    temp = re.search(r"Temporary password for forgot@kamao.in: (\S+)", capsys.readouterr().out)[1]
+    assert c.get("/account").status_code == 401                        # signed out everywhere
+    assert login(c, "forgot@kamao.in").status_code == 200              # old password dead
+    assert login(c, "forgot@kamao.in", temp).status_code == 303
+    assert c.get("/account", follow_redirects=False).headers["location"] == "/password"

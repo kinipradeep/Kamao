@@ -60,6 +60,36 @@ sudo bash install.sh                      # then edit /opt/kamao/kamao.env and r
 ## Admin sign-in (MFA)
 Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On an admin's first sign-in (installer-created or after `make-admin`), you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
 
+## Recovery, break-glass and backups (root on the server)
+
+**Lost phone.** Every private-app user gets 10 one-time recovery codes when they set up their authenticator; each signs in once in place of the 6-digit code. The admin can reset a family member's authenticator or give them a temporary password (Family & limits). The site has the same recovery codes.
+
+**Break-glass** is for when the admin can't get in (lost phone and codes, forgotten password, or something looks wrong). Whoever has root on the Linode is trusted to use it; there is no other back door.
+
+```bash
+sudo kamao-breakglass on 60          # emergency account for 60 min (max 240); prints a one-time password
+                                     # sign in to the private app as 'breakglass', set up a fresh authenticator
+sudo kamao-breakglass off            # end it early (it also ends by itself when the time is up)
+sudo kamao-breakglass stop-trading   # switch trading off on every Zerodha account right now
+sudo kamao-breakglass reset-mfa private kini        # or: reset-mfa site you@example.com
+sudo kamao-breakglass reset-password private kini   # prints a temporary password (must be replaced)
+sudo kamao-breakglass audit          # the private app's activity log
+```
+
+The break-glass account can reset the admin's or family's authenticator and password, (de)activate family and stop all trading. It cannot trade, link Zerodha apps or see research. Its password is printed once and never stored, every activation gets a new password and authenticator, every action goes to the activity log, `kamao-breakglass` calls go to the system auth log, and the admin page shows a red banner for 7 days after any use.
+
+**Emergency stop** (admin or break-glass, in the app or `kamao-breakglass stop-trading`): trading off on every account, and orders already previewed can no longer be confirmed. Stop/target orders already placed for existing positions stay in place.
+
+**Backups** run nightly at 02:15 IST and before every `kamao-update`. To make them recoverable after losing the server, encrypt them:
+
+1. On your laptop: `age-keygen -o kamao-backup.key`. Keep this file offline (password manager or USB); it's the only way to read the backups.
+2. Put the printed public key (`age1...`) in `KAMAO_BACKUP_AGE_RECIPIENT` in `/opt/kamao/kamao.env`, run `sudo kamao-update`.
+3. Optional off-site copy: configure an `rclone` remote named `kamao-backup`. Only encrypted files are copied; unencrypted backups never leave the server.
+
+Encrypted backups include your keys (`kamao.env`, `.env`, `.env.private`). Without them, authenticator secrets and saved Zerodha logins can't be read after a restore. The server can write backups but can't read them.
+
+**Restore** (same or new server): install as usual, copy the backup files into `/opt/kamao/backups`, copy `kamao-backup.key` to the server, then `sudo /opt/kamao/ops/restore.sh 2026-12-01 /root/kamao-backup.key`, then `sudo kamao-update`, then `shred -u /root/kamao-backup.key`. The script checks that every archive decrypts before changing anything and keeps the replaced keys in `pre-restore/`.
+
 ## Data sources: what to check on day one
 * **Exchange endpoints change without notice, and the exchanges may block bots.** Watch `/admin` (agent health). If `filings` shows errors, drop exports into `data/inbox/announcements_*.json|csv`, or plug in a licensed feed in `VendorSource` (filings.py). For production, the licensed feed is the right answer.
 * **BSE company list:** download it from bseindia.com and save it as `data/inbox/bse_scrips.csv`.
@@ -90,7 +120,7 @@ A separate service with its own database. It listens only on the VM's localhost 
 6. `docker compose exec research python -m research_private.kite create-admin kini`, then sign in and scan the QR code.
 7. In **Family & limits**: add each family member, link their Kite app (with the family declaration), set limits, and switch trading on. Set `KITE_ALLOW_ORDERS=1` when you're ready.
 
-**Reaching it:** `ssh -L 8765:127.0.0.1:8765 you@vm` and open http://127.0.0.1:8765. For family on their own devices, install Tailscale on the VM and their phones or laptops. Kite only accepts `https://` redirect URLs (or `http://127.0.0.1`), so for phones serve the app over HTTPS with `tailscale serve` and register that `https://<vm>.<tailnet>.ts.net/kite/callback` on their Kite app; the admin page shows the address in use and warns if Kite would refuse it.
+**Reaching it:** `ssh -L 8765:127.0.0.1:8765 you@vm` and open http://127.0.0.1:8765. For family on their own devices, install Tailscale on the VM and their phones or laptops. Kite only accepts `https://` redirect URLs (or `http://127.0.0.1`), so with a Tailscale auth key the installer serves the private app at `https://kamao.<tailnet>.ts.net:8443` (`tailscale serve`; turn on MagicDNS and HTTPS Certificates in the Tailscale admin console first). Register `https://kamao.<tailnet>.ts.net:8443/kite/callback` on the Kite app of anyone who signs in from a phone; the admin page shows the exact URLs.
 
 **Adding a family member:** Family & limits → Add a family sub-admin (username, relation, a temporary password you tell them). On their first sign-in they set up an authenticator, then must replace the temporary password. Then Link a Zerodha account (their own Kite app's API key/secret, with the family declaration), set their limits and switch trading on. Each day they press Connect Zerodha and log in to Zerodha themselves.
 

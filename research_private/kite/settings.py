@@ -26,6 +26,9 @@ PRIVATE_SECRET_KEY = os.getenv("PRIVATE_SECRET_KEY", "")          # session sign
 # Who may reach the private app: localhost (SSH tunnel) and your Tailscale network by default.
 PRIVATE_ALLOWED_NETS = [n.strip() for n in os.getenv(
     "PRIVATE_ALLOWED_NETS", "127.0.0.1/32,::1/128,100.64.0.0/10").split(",") if n.strip()]
+# HTTPS address of this app on your Tailscale network (set by the installer: https://<vm>.ts.net:8443).
+# Phones use it, and it's the Kite redirect URL to register for anyone signing in to Zerodha from a phone.
+PRIVATE_PUBLIC_URL = os.getenv("PRIVATE_PUBLIC_URL", "").rstrip("/")
 # Showing the admin's research (predictions) to family sub-admins. Off by default: discuss with
 # your compliance adviser whether sharing research with family is within personal use.
 SHARE_RESEARCH_WITH_FAMILY = os.getenv("SHARE_RESEARCH_WITH_FAMILY", "0") == "1"
