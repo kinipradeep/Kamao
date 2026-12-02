@@ -69,6 +69,7 @@ def test_rerun_keeps_secrets_but_applies_new_settings(repo):
                                       ({"CONTACT_EMAIL": "not-an-email"}, "CONTACT_EMAIL"),
                                       ({"DOMAIN": "evil.com;rm -rf /"}, "DOMAIN"),
                                       ({"KAMAO_ADMIN_USER": "Root User"}, "KAMAO_ADMIN_USER"),
+                                      ({"KAMAO_ADMIN_EMAIL": "admin at kamao"}, "KAMAO_ADMIN_EMAIL"),
                                       ({"SITE_NAME": "two\nlines"}, "single line")])
 def test_validation(repo, bad, msg):
     with pytest.raises(SystemExit, match=msg):
@@ -84,6 +85,23 @@ def test_installer_dry_run(repo):
     assert out["domain"] == "192-0-2-44.sslip.io"
     assert (repo / "kamao.env").exists() and stat.S_IMODE((repo / "kamao.env").stat().st_mode) == 0o600
     assert parse(repo / ".env")["CONTACT_EMAIL"] == "me@kamao.in"
+    assert out["site_admin_email"] == "me@kamao.in"                    # site admin defaults to the contact email
+
+
+def test_site_admin_email_override_and_not_in_container_env(repo):
+    out = render_env.render(repo, None, "203.0.113.10", False,
+                            {"CONTACT_EMAIL": "grievance@kamao.in", "KAMAO_ADMIN_EMAIL": "Owner@Kamao.in"})
+    assert out["site_admin_email"] == "owner@kamao.in"
+    assert "KAMAO_ADMIN_EMAIL" not in parse(repo / ".env") and "KAMAO_ADMIN_EMAIL" not in parse(repo / ".env.private")
+    assert render_env.render(repo, None, "203.0.113.10", False, {})["site_admin_email"] == "grievance@kamao.in"
+
+
+def test_installer_creates_site_admin_before_private_admin():
+    sh = (ROOT / "deploy/install.sh").read_text()
+    body = sh[sh.index("\nmain() {"):]
+    assert body.index("site_admin") < body.index("private_admin") and "start_services" in body
+    assert "invplat.cli create-admin" in sh and "--password-stdin" in sh
+    assert 'grep -q "^Site admin:" "$CREDS"' in sh                     # re-runs never reset the password
 
 
 def test_generated_config_passes_production_checks(repo):
@@ -122,3 +140,15 @@ def test_secrets_never_copied_into_images():
     for pattern in (".env", ".env.*", "kamao.env", "backups/", "private_data/", "data/"):
         assert pattern in ignore, pattern
     assert "COPY . ." in (ROOT / "Dockerfile").read_text()               # whole-context copy => ignore file matters
+
+
+def test_installer_keeps_passwords_out_of_logs_and_process_list():
+    sh = (ROOT / "deploy/install.sh").read_text()
+    stack = (ROOT / "deploy/linode-stackscript.sh").read_text()
+    assert 'cat "$CREDS"' not in sh                                    # output is tee'd into the install log
+    assert "KAMAO_ADMIN_PASSWORD" not in sh                            # not via -e / env (visible in ps, inspect)
+    assert sh.count("--password-stdin") == 2                           # site + private admins
+    for script in (sh, stack):
+        assert "chmod 600 /var/log/kamao-install.log" in script
+        assert script.index("chmod 600 /var/log/kamao-install.log") < script.index("tee -a /var/log/kamao-install.log")
+    assert 'install -m 600 "$fd" "$CREDS"' in sh

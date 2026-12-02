@@ -31,6 +31,7 @@ class PrivateUser(Base):
     session_epoch: Mapped[int] = mapped_column(Integer, default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)   # temporary / generated password
 
 
 class KiteAccount(Base):
@@ -220,4 +221,9 @@ class LatestTick(Base):
 
 
 def init_db():
+    from sqlalchemy import inspect, text
     Base.metadata.create_all(engine)
+    have = {c["name"] for c in inspect(engine).get_columns("private_users")}
+    if "must_change_password" not in have:            # added after the first release
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE private_users ADD COLUMN must_change_password BOOLEAN DEFAULT FALSE"))

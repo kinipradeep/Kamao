@@ -14,6 +14,7 @@
 import argparse
 import logging
 import os
+import sys
 from urllib.parse import parse_qs, urlparse
 from . import auth, settings, sync
 from .client import get_client, raw_client
@@ -114,6 +115,7 @@ def main(argv=None):
         sub.add_parser(c)
     p = sub.add_parser("create-admin")
     p.add_argument("username")
+    p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
     p = sub.add_parser("research")
     p.add_argument("--no-llm", action="store_true")
     p = sub.add_parser("sync-history")
@@ -123,9 +125,13 @@ def main(argv=None):
     if a.cmd == "create-admin":
         import getpass
         from ..accounts import create_user
-        pw = os.environ.pop("KAMAO_ADMIN_PASSWORD", "") or getpass.getpass("Password (12+ chars): ")
-        create_user(a.username, pw, "admin", display_name=a.username)
-        print("Admin created. Sign in at http://127.0.0.1:8765 and scan the authenticator QR code.")
+        if a.password_stdin:
+            pw, generated = sys.stdin.readline().strip(), True
+        else:
+            pw, generated = os.environ.pop("KAMAO_ADMIN_PASSWORD", "") or getpass.getpass("Password (12+ chars): "), False
+        create_user(a.username, pw, "admin", display_name=a.username, must_change=generated)
+        print("Admin created. Sign in at http://127.0.0.1:8765 and scan the authenticator QR code."
+              + (" You'll then choose your own password." if generated else ""))
     elif a.cmd == "research":
         from ..daily import run
         out = run(use_llm=not a.no_llm)

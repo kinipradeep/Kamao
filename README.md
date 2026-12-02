@@ -51,13 +51,14 @@ sudo bash install.sh                      # then edit /opt/kamao/kamao.env and r
 **Settings:** one file, `/opt/kamao/kamao.env` (template: `deploy/kamao.env.example`). Edit it and run `sudo kamao-update`, which backs up, pulls the latest code, re-applies settings, rebuilds and health-checks.
 
 **After the install:**
-- Sign up on the site, then `cd /opt/kamao && docker compose exec web python -m invplat.cli make-admin you@example.com`. The next sign-in asks you to set up the authenticator.
+- Both admin passwords in `/root/kamao-credentials.txt` are one-time: each app makes you choose your own after setting up the authenticator, so delete the file afterwards (`sudo shred -u /root/kamao-credentials.txt`). The file is root-only and never printed to the install log.
+- The installer creates the site admin (your email, or `KAMAO_ADMIN_EMAIL`) with a generated password, saved in `/root/kamao-credentials.txt`. Sign in at `/login`: the first sign-in asks you to set up the authenticator. To add an admin later: `docker compose exec web python -m invplat.cli create-admin you@example.com` (new account) or `make-admin` (someone who already signed up).
 - On developers.kite.trade: whitelist the server IPv4 as your static IP, and set every app's redirect URL to `http://127.0.0.1:8765/kite/callback`.
 - Optional off-site backups: configure an `rclone` remote named `kamao-backup` (e.g. Linode Object Storage). The backup script copies to it automatically.
 - Optional daily browser capture: `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures` in root's crontab at 19:15.
 
 ## Admin sign-in (MFA)
-Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On first sign-in after `make-admin`, you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
+Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On an admin's first sign-in (installer-created or after `make-admin`), you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
 
 ## Data sources: what to check on day one
 * **Exchange endpoints change without notice, and the exchanges may block bots.** Watch `/admin` (agent health). If `filings` shows errors, drop exports into `data/inbox/announcements_*.json|csv`, or plug in a licensed feed in `VendorSource` (filings.py). For production, the licensed feed is the right answer.
@@ -89,7 +90,9 @@ A separate service with its own database. It listens only on the VM's localhost 
 6. `docker compose exec research python -m research_private.kite create-admin kini`, then sign in and scan the QR code.
 7. In **Family & limits**: add each family member, link their Kite app (with the family declaration), set limits, and switch trading on. Set `KITE_ALLOW_ORDERS=1` when you're ready.
 
-**Reaching it:** `ssh -L 8765:127.0.0.1:8765 you@vm` and open http://127.0.0.1:8765. For family on their own devices, install Tailscale on the VM and their phones or laptops.
+**Reaching it:** `ssh -L 8765:127.0.0.1:8765 you@vm` and open http://127.0.0.1:8765. For family on their own devices, install Tailscale on the VM and their phones or laptops. Kite only accepts `https://` redirect URLs (or `http://127.0.0.1`), so for phones serve the app over HTTPS with `tailscale serve` and register that `https://<vm>.<tailnet>.ts.net/kite/callback` on their Kite app; the admin page shows the address in use and warns if Kite would refuse it.
+
+**Adding a family member:** Family & limits → Add a family sub-admin (username, relation, a temporary password you tell them). On their first sign-in they set up an authenticator, then must replace the temporary password. Then Link a Zerodha account (their own Kite app's API key/secret, with the family declaration), set their limits and switch trading on. Each day they press Connect Zerodha and log in to Zerodha themselves.
 
 **Every trading morning:** each person opens the app and taps "Log in to Zerodha" (manual login, required by the exchange; the session ends at 06:00 IST).
 

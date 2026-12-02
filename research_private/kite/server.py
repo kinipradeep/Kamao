@@ -96,7 +96,17 @@ def _to_login(request: Request, exc: LoginRequired):
     return RedirectResponse("/login", status_code=303)
 
 
-def me(request: Request) -> PrivateUser:
+class PasswordChangeRequired(Exception):
+    pass
+
+
+@app.exception_handler(PasswordChangeRequired)
+def _to_password(request: Request, exc: PasswordChangeRequired):
+    return RedirectResponse("/password", status_code=303)
+
+
+def signed_in(request: Request) -> PrivateUser:
+    """Password + TOTP done (no other checks): only for /password and /logout."""
     uid = request.session.get("uid")
     if not uid or not request.session.get("mfa"):
         raise LoginRequired()
@@ -105,6 +115,12 @@ def me(request: Request) -> PrivateUser:
     if not u or not u.active or request.session.get("ep") != (u.session_epoch or 0):
         request.session.clear()
         raise LoginRequired()
+    return u
+
+
+def me(u: PrivateUser = Depends(signed_in)) -> PrivateUser:
+    if u.must_change_password:
+        raise PasswordChangeRequired()
     return u
 
 
@@ -210,6 +226,26 @@ def mfa_setup(request: Request, code: str = Form(""), token: str = Form("")):
     if not accounts.check_totp(uid, code, enrol=True):
         return RedirectResponse("/mfa/setup", 303)
     _finish(request, uid)
+    return RedirectResponse("/", 303)
+
+
+@app.get("/password", response_class=HTMLResponse)
+def password_form(request: Request, u: PrivateUser = Depends(signed_in)):
+    return render(request, "p_password.html", u, error=None, forced=u.must_change_password)
+
+
+@app.post("/password")
+def password_change(request: Request, current: str = Form(""), new: str = Form(""), confirm: str = Form(""),
+                    token: str = Form(""), u: PrivateUser = Depends(signed_in)):
+    check_csrf(request, token)
+    throttle(f"pw:{u.id}")
+    try:
+        if new != confirm:
+            raise accounts.NotAllowed("The new passwords don't match")
+        accounts.change_password(u.id, current, new)
+    except accounts.NotAllowed as e:
+        return render(request, "p_password.html", u, error=str(e), forced=u.must_change_password)
+    _finish(request, u.id)                              # new epoch: other sessions signed out
     return RedirectResponse("/", 303)
 
 
@@ -433,7 +469,9 @@ def captures(request: Request, u: PrivateUser = Depends(admin_only)):
 def admin_page(request: Request, u: PrivateUser = Depends(admin_only)):
     with Session() as s:
         accts = {a.owner_id: a for a in s.scalars(select(KiteAccount))}
-    return render(request, "p_admin.html", u, users=accounts.users(), accts=accts)
+    return render(request, "p_admin.html", u, users=accounts.users(), accts=accts,
+                  redirect_url=(ru := str(request.base_url).rstrip("/") + "/kite/callback"),
+                  redirect_ok=ru.startswith(("https://", "http://127.0.0.1")))   # Kite's redirect URL rule
 
 
 @app.post("/admin/users")
@@ -441,7 +479,7 @@ def add_subadmin(request: Request, token: str = Form(""), username: str = Form(.
                  relation: str = Form(...), display_name: str = Form(""), u: PrivateUser = Depends(admin_only)):
     check_csrf(request, token)
     try:
-        accounts.create_user(username, password, "subadmin", relation, display_name or None)
+        accounts.create_user(username, password, "subadmin", relation, display_name or None, must_change=True)
     except accounts.NotAllowed as e:
         return render(request, "p_msg.html", u, msg=str(e))
     return RedirectResponse("/admin", 303)

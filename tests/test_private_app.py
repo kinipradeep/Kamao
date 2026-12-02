@@ -68,7 +68,9 @@ def people():
     a2 = accounts.link_kite_account(spouse.id, "Spouse", "k2", "s2", True, admin.id)
     with Session() as s:
         stored = s.get(KiteAccount, a2.id).api_secret_enc
-    assert "s2" != stored and "s2" not in stored                           # API secret encrypted at rest
+    # API secret encrypted at rest (a 2-char secret can appear inside random ciphertext, so compare by decrypting)
+    from research_private.kite.crypto import decrypt
+    assert stored != "s2" and stored.startswith("gAAAAA") and decrypt(stored) == "s2"
     return {"admin": admin, "spouse": spouse, "a1": a1, "a2": a2}
 
 
@@ -282,3 +284,49 @@ def test_browser_capture_import_sanitises():
     assert tcs["pe"] == 28.1 and "evil" not in tcs
     assert not any(sym and "/" in sym for _, sym, _ in day["rows"])
     assert {"TCS", "INFY"} <= browser_capture.screen_symbols(days=3650)
+
+
+def test_subadmin_temporary_password_must_be_replaced(people, fake):
+    """Admin adds a family member with a temporary password: after their authenticator is set up they
+    must choose their own before reaching anything (trading, Zerodha login)."""
+    from research_private.kite.server import app
+    from research_private.kite.crypto import decrypt
+    from research_private.kite.store import PrivateUser, Session
+    with Session() as s:                                   # earlier tests may already have enrolled the admin
+        secrets_ = {u.username: decrypt(u.totp_secret_enc) for u in s.query(PrivateUser) if u.mfa_enabled}
+    admin = TestClient(app)
+    _signin(admin, "kini", "admin-password-1", secrets_)
+    page = admin.get("/admin")
+    assert "<code>http://testserver/kite/callback</code>, which Kite will refuse" in page.text   # http, not localhost
+    r = admin.post("/admin/users", data={"username": "parent", "password": "temporary-pw-123",
+                                         "relation": "dependent_parent", "display_name": "Amma",
+                                         "token": _tok(admin, "/admin")}, follow_redirects=False)
+    assert r.status_code == 303
+    p = TestClient(app)
+    _signin(p, "parent", "temporary-pw-123", secrets_)
+    for path in ("/", "/trade", "/kite/login"):
+        assert p.get(path, follow_redirects=False).headers["location"] == "/password"
+    bad = p.post("/password", data={"current": "temporary-pw-123", "new": "her own password 1",
+                                    "confirm": "different password", "token": _tok(p, "/password")})
+    assert "don't match" in html.unescape(bad.text)
+    r = p.post("/password", data={"current": "temporary-pw-123", "new": "her own password 1",
+                                  "confirm": "her own password 1", "token": _tok(p, "/password")}, follow_redirects=False)
+    assert r.headers["location"] == "/"
+    assert p.get("/", follow_redirects=False).status_code == 200
+    with Session() as s:
+        u = s.query(PrivateUser).filter_by(username="parent").one()
+        assert not u.must_change_password and u.relation == "dependent_parent"
+    assert accounts.verify_password("parent", "temporary-pw-123") is None   # temporary password is dead
+
+
+def test_private_installer_admin_from_stdin_must_change(monkeypatch):
+    """Installer passes the generated password on stdin and the admin must replace it."""
+    import io
+    import research_private.accounts as acc
+    from research_private.kite import __main__ as kmain
+    seen = {}
+    monkeypatch.setattr(acc, "create_user", lambda *a, **k: seen.update(args=a, kw=k))
+    monkeypatch.setattr("sys.stdin", io.StringIO("generated-private-pw\n"))
+    monkeypatch.delenv("KAMAO_ADMIN_PASSWORD", raising=False)
+    kmain.main(["create-admin", "owner", "--password-stdin"])
+    assert seen["args"][:3] == ("owner", "generated-private-pw", "admin") and seen["kw"]["must_change"] is True
