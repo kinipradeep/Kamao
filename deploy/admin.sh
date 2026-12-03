@@ -7,6 +7,7 @@
 #   sudo kamao-admin reset-mfa you@example.com        remove the authenticator (lost phone)
 #   sudo kamao-admin make-admin you@example.com
 #   sudo kamao-admin disable | enable you@example.com
+#   sudo kamao-admin purge [--dry-run]                delete old data in both apps (also runs every Sunday)
 # Everything else (people, invitations, activity log, running agents) is in the web admin at /admin.
 set -Eeuo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo"; exit 1; }
@@ -64,8 +65,13 @@ setup() {
 
 case "${1:-help}" in
   setup) setup ;;
+  purge)
+    cd "$KAMAO_DIR"
+    shift
+    docker compose exec -T web python -m invplat.cli purge "$@"
+    docker compose exec -T research python -m research_private.kite purge "$@" ;;
   invite|users|reset-password|reset-mfa|make-admin|disable|enable)
     cd "$KAMAO_DIR"
     exec docker compose exec -T web python -m invplat.cli "$@" ;;
-  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

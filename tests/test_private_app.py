@@ -614,9 +614,9 @@ def test_recommendations_page_run_and_paste(people, fake, monkeypatch):
     assert "Recommendations</b></a>" in admin.get("/").text
     # admin-only actions: run now (background) and paste a Chartink list
     started = []
-    monkeypatch.setattr(server, "_run_scan", lambda: started.append(1))
+    monkeypatch.setattr(server, "_run_scan", lambda mode="swing": started.append(mode))
     r = admin.post("/recommendations/run", data={"token": _tok(admin, "/recommendations")}, follow_redirects=False)
-    assert r.headers["location"] == "/recommendations"
+    assert r.headers["location"] == "/recommendations?tab=short"
     server._SCAN["running"] = False
     r = admin.post("/recommendations/list", data={"name": "Chartink BO", "symbols": "TATAMOTORS, POLYCAB",
                                                   "token": _tok(admin, "/recommendations")})
@@ -683,3 +683,34 @@ def test_root_set_admin_username_and_password(people, capsys, monkeypatch):
         u = s.query(PrivateUser).filter_by(username="kini").one()
         u.password_hash = accounts._hash("admin-password-1")
         s.commit()
+
+
+def test_day_trade_and_btst_tabs_prefill_the_ticket(people, fake, monkeypatch):
+    from research_private.kite import server
+    from research_private.kite.store import Recommendation
+    server._tries.clear()
+    admin, _ = _admin_client(server.app)
+    day = dt.date(2026, 12, 10)
+    with Session() as s:
+        s.query(Recommendation).filter_by(run_on=day).delete()
+        for h, sym, hold in (("intraday", "GAPPER", 0), ("btst", "STRONG", 1)):
+            s.add(Recommendation(run_on=day, horizon=h, rank=1, symbol=sym, score=70.0, close=100.0, entry=100.0, stop=98.5,
+                                 target=103.0, rr=2.0, hold_days=hold, qty=10, p_up=None, exp_pct=None, setups=["x"],
+                                 reasons=["Gap up and holding: opened +2.0% higher"], flags=[],
+                                 facts={"open": 102, "high": 104, "low": 101.5, "vwap": 103.0, "chg_pct": 3.9, "gap_pct": 2.0,
+                                        "rel_vol": 9.0, "prev_high": 101, "high20": 103, "atr_pct": 1.8},
+                                 llm={}, idea_id=None))
+        s.commit()
+    page = admin.get("/recommendations?tab=intraday").text
+    assert "GAPPER" in page and "product=MIS" in page and "today, exit by 15:15" in page and "09:25" in page
+    page = admin.get("/recommendations?tab=btst").text
+    assert "STRONG" in page and "product=CNC" in page and "sell tomorrow" in page
+    ticket = admin.get("/trade?symbol=GAPPER&price=100&stop=98.5&target=103&product=MIS").text
+    assert '<option value="MIS" selected>' in ticket
+    started = []
+    monkeypatch.setattr(server, "_run_scan", lambda mode="swing": started.append(mode))
+    r = admin.post("/recommendations/run", data={"mode": "btst", "token": _tok(admin, "/recommendations?tab=btst")},
+                   follow_redirects=False)
+    assert r.headers["location"] == "/recommendations?tab=btst"
+    for st in server._SCANS.values():
+        st["running"] = False

@@ -33,7 +33,7 @@ DEFAULTS = {
     "SHOW_PRICES": "0", "SHOW_RESEARCH_VERDICTS": "0", "SHARE_RESEARCH_WITH_FAMILY": "0",
     "PRIVATE_DOMAIN": "", "PRIVATE_ALLOWED_NETS": "",
     "SCAN_UNIVERSE_SIZE": "500", "SCAN_MIN_PRICE": "20", "SCAN_MIN_VALUE_CR": "5", "RECO_TOP_N": "10",
-    "RECO_MIN_SCORE": "45", "RECO_PROVIDERS": "",
+    "RECO_MIN_SCORE": "45", "RECO_PROVIDERS": "", "INTRADAY_TOP_N": "8", "INTRADAY_MIN_SCORE": "40",
 }
 # Only from kamao.env / the environment, never carried over from old generated files: earlier versions
 # wrote a localhost-only allowlist there, which would lock everyone out of the app now served on 443.
@@ -45,7 +45,8 @@ PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDE
            "DATABASE_URL", "READONLY_DB_PASSWORD", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "GEMINI_API_KEY",
            "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "SENTIMENT_PROVIDER", "OVERLAY_PROVIDERS",
            "PRIVATE_PUBLIC_URL", "PRIVATE_COOKIE_SECURE", "SCAN_UNIVERSE_SIZE", "SCAN_MIN_PRICE", "SCAN_MIN_VALUE_CR",
-           "RECO_TOP_N", "RECO_MIN_SCORE", "RECO_PROVIDERS", "CHARTINK_WEBHOOK_SECRET"]
+           "RECO_TOP_N", "RECO_MIN_SCORE", "RECO_PROVIDERS", "CHARTINK_WEBHOOK_SECRET", "INTRADAY_TOP_N",
+           "INTRADAY_MIN_SCORE"]
 
 
 def parse(path: Path) -> dict:
@@ -74,7 +75,8 @@ def validate(v: dict) -> list[str]:
     for k, val in v.items():
         if "\n" in val or "\r" in val:
             errs.append(f"{k}: must be a single line")
-    for k in ("SCAN_UNIVERSE_SIZE", "SCAN_MIN_PRICE", "SCAN_MIN_VALUE_CR", "RECO_TOP_N", "RECO_MIN_SCORE"):
+    for k in ("SCAN_UNIVERSE_SIZE", "SCAN_MIN_PRICE", "SCAN_MIN_VALUE_CR", "RECO_TOP_N", "RECO_MIN_SCORE",
+              "INTRADAY_TOP_N", "INTRADAY_MIN_SCORE"):
         if not re.fullmatch(r"\d+(\.\d+)?", v[k]):
             errs.append(f"{k} must be a number")
     if v["KITE_ALLOW_ORDERS"] not in ("0", "1"):

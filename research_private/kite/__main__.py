@@ -9,7 +9,8 @@
   python -m research_private.kite daily             # instruments + history + snapshot (scheduler job)
   python -m research_private.kite serve             # private app (127.0.0.1:8765 locally; https://PRIVATE_DOMAIN in prod)
   python -m research_private.kite schedule          # stream in market hours + 16:15 sync + 16:45 scan
-  python -m research_private.kite recommend [--no-llm] [--no-sync]   # market scan -> short/long-term picks
+  python -m research_private.kite recommend [--mode swing|intraday|btst] [--no-llm] [--no-sync]
+  python -m research_private.kite purge [--dry-run]   # delete old private data (weekly by itself, Sunday 03:40)
   python -m research_private.kite logout
 Root / break-glass (run on the server; see deploy/breakglass.sh):
   python -m research_private.kite breakglass on [--minutes 60] | off | status
@@ -117,7 +118,27 @@ def schedule():
         logging.info("recommend: scanned %s, %s candidates; short %s; long %s", out["scanned"], out["candidates"],
                      out["short"], out["long"])
 
-    sch.add_job(recommend_job, "cron", day_of_week="mon-fri", hour=16, minute=45)
+    sch.add_job(recommend_job, "cron", day_of_week="mon-fri", hour=16, minute=45)     # after close
+    sch.add_job(recommend_job, "cron", day_of_week="mon-fri", hour=8, minute=20)      # pre-market
+
+    def live_job(mode):
+        if not auth.status()["logged_in"]:
+            logging.warning("not logged in to Kite today; %s scan skipped (log in before 09:25)", mode)
+            return
+        from ..intraday import MarketClosed, run as live_scan
+        try:
+            logging.info("%s scan: %s", mode, live_scan(mode))
+        except MarketClosed as e:
+            logging.info("%s scan skipped: %s", mode, e)
+
+    sch.add_job(live_job, "cron", args=["intraday"], day_of_week="mon-fri", hour=9, minute=25)   # day trade
+    sch.add_job(live_job, "cron", args=["btst"], day_of_week="mon-fri", hour=15, minute=0)       # buy today, sell tomorrow
+
+    def purge_job():
+        from ..housekeeping import run as purge
+        purge()
+
+    sch.add_job(purge_job, "cron", day_of_week="sun", hour=3, minute=40)                       # old data clean-up
     logging.info("private scheduler started")
     sch.start()
 
@@ -184,7 +205,11 @@ def main(argv=None):
     p.add_argument("--reason", default="")
     p = sub.add_parser("audit")
     p.add_argument("--limit", type=int, default=30)
+    p = sub.add_parser("purge", help="delete old private data (see research_private/housekeeping.py)")
+    p.add_argument("--dry-run", action="store_true", help="only count what would be deleted")
     p = sub.add_parser("recommend")
+    p.add_argument("--mode", choices=["swing", "intraday", "btst"], default="swing",
+                   help="swing = short + long term (pre-market/evening); intraday = day trade; btst = buy today, sell tomorrow")
     p.add_argument("--no-llm", action="store_true")
     p.add_argument("--no-sync", action="store_true", help="use stored candles only")
     p = sub.add_parser("research")
@@ -242,6 +267,15 @@ def main(argv=None):
         from .server import app
         uvicorn.run(app, host=settings.PRIVATE_HOST, port=settings.PRIVATE_PORT, proxy_headers=False,
                     server_header=False)          # X-Forwarded-For is handled (and checked) by the app
+    elif a.cmd == "purge":
+        from ..housekeeping import run as purge
+        out = purge(dry_run=a.dry_run)
+        print(("Would delete" if a.dry_run else "Deleted") + ": " +
+              (", ".join(f"{k} {v}" for k, v in out.items() if v) or "nothing (all data is within its retention period)"))
+    elif a.cmd == "recommend" and a.mode != "swing":
+        from ..intraday import run as live_scan
+        out = live_scan(a.mode, use_llm=not a.no_llm)
+        print(f"{a.mode} at {out['at']} IST: scanned {out['scanned']} stocks; picks: {', '.join(out['picks']) or 'none'}")
     elif a.cmd == "recommend":
         from ..recommend import run as recommend
         out = recommend(use_llm=not a.no_llm, sync=not a.no_sync)

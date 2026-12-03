@@ -7,7 +7,7 @@
 <label>Quantity<input name="qty" type="number" min="1" value="{{ suggestion or '' }}" required></label>
 <label>Type<select name="order_type"><option>LIMIT</option><option>MARKET</option></select></label>
 <label>Limit price<input name="price" type="number" step="0.05" value="{{ price }}"></label>
-<label>Product<select name="product"><option value="CNC">Delivery (CNC)</option><option value="MIS">Intraday (MIS)</option></select></label>
+<label>Product<select name="product"><option value="CNC" {{ 'selected' if product != 'MIS' }}>Delivery (CNC)</option><option value="MIS" {{ 'selected' if product == 'MIS' }}>Intraday (MIS)</option></select></label>
 <label>Stop-loss<input name="stop_loss" type="number" step="0.05" value="{{ stop }}"></label>
 <label>Target (optional)<input name="target" type="number" step="0.05" value="{{ target }}"></label></div>
 <button class="btn">Preview (no order sent)</button></form></div>{% endblock %}

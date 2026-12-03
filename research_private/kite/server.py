@@ -437,7 +437,7 @@ def _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, so
 
 @app.get("/trade", response_class=HTMLResponse)
 def trade_form(request: Request, symbol: str = "", side: str = "BUY", stop: str = "", target: str = "",
-               price: str = "", source: str = "manual", u: PrivateUser = Depends(me)):
+               price: str = "", source: str = "manual", product: str = "CNC", u: PrivateUser = Depends(me)):
     acct = accounts.account_of(u.id)
     suggestion = None
     if symbol and stop and price and acct:
@@ -449,7 +449,8 @@ def trade_form(request: Request, symbol: str = "", side: str = "BUY", stop: str 
         except Exception:
             suggestion = None
     return render(request, "p_trade.html", u, acct=acct, symbol=symbol, side=side, stop=stop, target=target,
-                  price=price, source=source, suggestion=suggestion, allow_orders=settings.KITE_ALLOW_ORDERS)
+                  price=price, source=source, suggestion=suggestion, allow_orders=settings.KITE_ALLOW_ORDERS,
+                  product=product if product in ("CNC", "MIS") else "CNC")
 
 
 @app.post("/trade/preview", response_class=HTMLResponse)
@@ -517,19 +518,23 @@ def research(request: Request, u: PrivateUser = Depends(me)):
                   sent_high=sent.tail(10).iloc[::-1].to_dict("records") if not sent.empty else [])
 
 
-_SCAN: dict = {"running": False, "started": None, "finished": None, "summary": None, "error": None}
+SCAN_MODES = {"swing": "Pre-market / evening (short + long term)", "intraday": "Day trade", "btst": "Buy today, sell tomorrow"}
+_SCANS: dict = {m: {"running": False, "started": None, "finished": None, "summary": None, "error": None} for m in SCAN_MODES}
+_SCAN = _SCANS["swing"]                                       # kept for older callers/tests
 _SCAN_LOCK = __import__("threading").Lock()
 
 
-def _run_scan():
-    from .. import recommend
+def _run_scan(mode: str = "swing"):
+    from .. import intraday, recommend
+    st = _SCANS[mode]
     try:
-        _SCAN["summary"], _SCAN["error"] = recommend.run(use_llm=True, sync=True), None
+        st["summary"] = recommend.run(use_llm=True, sync=True) if mode == "swing" else intraday.run(mode)
+        st["error"] = None
     except Exception as e:                                   # shown on the page; details in the logs
-        logging.getLogger("recommend").exception("scan failed")
-        _SCAN["error"] = f"{type(e).__name__}: {e}"[:300]
+        logging.getLogger("recommend").exception("scan failed (%s)", mode)
+        st["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
-        _SCAN["running"], _SCAN["finished"] = False, time.time()
+        st["running"], st["finished"] = False, time.time()
 
 
 @app.get("/recommendations", response_class=HTMLResponse)
@@ -538,8 +543,9 @@ def recommendations(request: Request, tab: str = "short", hide_avoid: int = 0, u
     if not can_see_research(u):
         raise HTTPException(403, "Recommendations use the admin's research; ask the admin to enable sharing")
     from .. import recommend
-    tab = tab if tab in ("short", "long") else "short"
+    tab = tab if tab in recommend.HORIZONS else "short"
     day, lists = recommend.latest()
+    days = recommend.latest_days()
     rows = lists[tab]
     if hide_avoid:
         rows = [r for r in rows if not any(v.get("verdict") == "avoid" for v in (r.llm or {}).values())]
@@ -548,19 +554,31 @@ def recommendations(request: Request, tab: str = "short", hide_avoid: int = 0, u
     if u.role == "admin" and settings.CHARTINK_WEBHOOK_SECRET:
         base = settings.PRIVATE_PUBLIC_URL or f"http://127.0.0.1:{settings.PRIVATE_PORT}"
         hook = f"{base}/hooks/chartink/{settings.CHARTINK_WEBHOOK_SECRET}"
-    return render(request, "p_reco.html", u, day=day, rows=rows, tab=tab, hide_avoid=hide_avoid,
-                  counts={k: len(v) for k, v in lists.items()}, scan=_SCAN, screens=recommend.lists_map(),
+    from .. import track
+    try:
+        record, status = track.record(), track.open_status(rows)
+    except Exception:
+        record, status = {"lists": {}, "setups": [], "recent": []}, {}
+    mode = {"intraday": "intraday", "btst": "btst"}.get(tab, "swing")
+    return render(request, "p_reco.html", u, day=days.get(tab), rows=rows, tab=tab, hide_avoid=hide_avoid,
+                  counts={k: len(v) for k, v in lists.items()}, scan=_SCANS[mode], mode=mode,
+                  mode_label=SCAN_MODES[mode], screens=recommend.lists_map(), record=record, status=status,
+                  list_label=track.LABEL,
                   research=True, chartink_hook=hook, chartink_hits=chartink.today_hits()[:50])
 
 
 @app.post("/recommendations/run")
-def recommendations_run(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+def recommendations_run(request: Request, token: str = Form(""), mode: str = Form("swing"),
+                        u: PrivateUser = Depends(admin_only)):
     check_csrf(request, token)
+    mode = mode if mode in SCAN_MODES else "swing"
     with _SCAN_LOCK:
-        if not _SCAN["running"]:
-            _SCAN.update(running=True, started=time.time(), error=None)
-            __import__("threading").Thread(target=_run_scan, daemon=True).start()
-    return RedirectResponse("/recommendations", 303)
+        st = _SCANS[mode]
+        if not st["running"]:
+            st.update(running=True, started=time.time(), error=None)
+            __import__("threading").Thread(target=_run_scan, args=(mode,), daemon=True).start()
+    tab = {"intraday": "intraday", "btst": "btst"}.get(mode, "short")
+    return RedirectResponse(f"/recommendations?tab={tab}", 303)
 
 
 @app.post("/recommendations/list", response_class=HTMLResponse)

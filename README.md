@@ -73,6 +73,30 @@ Nothing on the site is public: every page except **Log in**, the invitation page
 
 **Server command** (root): `sudo kamao-admin setup | users | invite EMAIL [--admin] | reset-password EMAIL | reset-mfa EMAIL | make-admin EMAIL | disable EMAIL | enable EMAIL`.
 
+## Old data clean-up
+A weekly job (Sunday 03:10 / 03:40 IST) deletes data that's no longer useful. Check what it would delete with `sudo kamao-admin purge --dry-run`; run it now with `sudo kamao-admin purge`.
+- **Members' site:**
+  - sign-in throttle records: 2 days;
+  - used or expired invitations: 30 days;
+  - agent log: 90 days;
+  - cached PDFs: 180 days;
+  - news headlines: 400 days;
+  - bulk/block deals and admin log: ~3 years.
+- **Private app:**
+  - expired Zerodha sessions: 1 day;
+  - intraday candles: 90 days; daily candles: ~3 years;
+  - delisted stocks and their candles: 30 days after they leave Zerodha's list. This is skipped if the list itself is stale, so a long break from logging in can't wipe your prices.
+  - portfolio snapshots: thinned to one a day after 30 days, deleted after 2 years;
+  - news sentiment: 180 days;
+  - daily captures: 120 days;
+  - recommendations: 400 days;
+  - scored ideas and forecasts: 2 years;
+  - postbacks: 2 years;
+  - AI lessons: the newest 300 are kept.
+- **Never deleted:** order audit, activity logs, people and accounts, Zerodha links, privacy consents, learned setup weights, and company facts (filings, events, people, financials).
+
+Every period can be changed with `RETAIN_<NAME>_DAYS` in kamao.env (names in `invplat/agents/housekeeping.py` and `research_private/housekeeping.py`).
+
 ## Admin sign-in (MFA)
 Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On an admin's first sign-in (installer-created or after `make-admin`), you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
 
@@ -149,6 +173,24 @@ A separate service with its own database, served by Caddy on port 443 at its own
 3. **Plan:** short term: stop under the 10-day low or 1.5 ATR (max 8%), target 2R, up to 10 days. Long term: stop under the 150-day average or 3 ATR (max 20%), target 3R or the 52-week high, up to about 6 months. Quantity is sized to your risk per trade.
 4. **AI review:** your models (Anthropic / Gemini / OpenAI) each give take / watch / avoid, a conviction score, the thesis, the risks and a check of the plan. Their probabilities are scored live like every forecast.
 5. **Learning:** every pick becomes a scored trade idea, taken or not. Each setup gains or loses weight from real R-multiples, and the AI writes post-mortems.
+
+**Scheduled scans (weekdays, IST).**
+- **08:20 pre-market:** short- and long-term lists refreshed with overnight news and the day's events, using stored candles.
+- **09:25 day trade (MIS):** gap-and-go, breaking yesterday's high on heavy early volume, gap-down reversal. Uses live Zerodha quotes for the whole liquid universe: open/high/low, VWAP and volume vs normal for the time of day. Stop under the day's low / VWAP (max 1.5%), target 2R, exit by 15:15; the ticket opens as **Intraday (MIS)**.
+- **15:00 buy today, sell tomorrow (BTST, CNC):** strong close near the day's high above VWAP on heavy volume, or a fresh 20-day breakout. Stop under today's low / 1 ATR (max 4%), target 1.5R, sell the next day. Stocks at the upper circuit or with results tomorrow are marked down.
+- **16:45 after the close:** short and long term again, with fresh candles.
+
+Day trade and BTST need that morning's Zerodha login. On holidays they skip themselves. Each list has its own tab and a **Run now** button. Settings: `INTRADAY_TOP_N`, `INTRADAY_MIN_SCORE`.
+
+**Learning from every pick.** Every recommendation is saved as a trade idea, whether you trade it or not. Each evening it's checked against real prices:
+- **target hit**;
+- **stopped out** (if both the stop and target fall on the same day, it counts as stopped out);
+- **time exit** at the end of its holding period (day trade: same day; BTST: next day).
+
+The return and R-multiple then feed back in three ways:
+1. Setups gain or lose weight, which changes how future picks are ranked. Risk limits and sizes never change.
+2. The AI writes a lesson on each closed pick, and recent lessons go into every new review.
+3. Each tab shows a **track record**: win rate, stop-outs, average return and R per list and per setup, plus the latest results. Each listed pick shows its result so far.
 
 **Chartink alerts (webhook).** With Chartink Premium, open a saved scan → Create / Modify alert → paste the **webhook URL** shown on the Recommendations page (`https://<PRIVATE_DOMAIN>/hooks/chartink/<secret>`). Every time the alert fires, its stocks arrive in Kamao, are listed under "Chartink alerts today" and join the scan. The secret in the URL is generated by the installer (`CHARTINK_WEBHOOK_SECRET`); a wrong or missing secret returns 404. **Streak** has no webhooks, so the daily Claude-in-Chrome capture reads your saved Streak scanners (and Chartink scans) from your own signed-in Chrome; nothing logs in for you.
 
