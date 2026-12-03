@@ -9,3 +9,18 @@
 	}
 	reverse_proxy web:8000
 }
+
+# Private app (admin + family): its own hostname, so its session cookie and pages never share an origin
+# with the public site. Certificates are issued over port 443 (TLS-ALPN), so port 80 may stay closed.
+{$PRIVATE_DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 1MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+	reverse_proxy research:8765
+}

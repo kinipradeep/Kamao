@@ -82,6 +82,25 @@ class OrderAudit(Base):
     source: Mapped[str | None] = mapped_column(String(64))   # manual | prediction:<id>
 
 
+class OrderUpdate(Base):
+    """Order status pushed by Zerodha to /kite/postback (checksum-verified), for the person's own account."""
+    __tablename__ = "order_updates"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    received_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    account_id: Mapped[int | None] = mapped_column(Integer, index=True)    # None = admin's default app
+    kite_user_id: Mapped[str] = mapped_column(String(32))
+    order_id: Mapped[str] = mapped_column(String(64), index=True)
+    order_timestamp: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32))
+    tradingsymbol: Mapped[str | None] = mapped_column(String(64))
+    transaction_type: Mapped[str | None] = mapped_column(String(8))
+    quantity: Mapped[int | None] = mapped_column(Integer)
+    filled_quantity: Mapped[int | None] = mapped_column(Integer)
+    average_price: Mapped[float | None] = mapped_column(Float)
+    status_message: Mapped[str | None] = mapped_column(String(255))
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
 class SentimentScore(Base):
     __tablename__ = "sentiment_scores"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

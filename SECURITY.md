@@ -25,7 +25,7 @@ Scope: `invplat/` (public site, agents) and `research_private/` (Kite, research)
 ## Open items (not yet fixed)
 - **Email verification** before any alert email is sent (DPDP: confirm the email owner consented). Signup also reveals whether an email is registered; fix both together.
 - **Prompt injection** in filing text sent to the digest model. Output is escaped, flags are allow-listed and advice words are stripped, but a hostile PDF could still produce a misleading summary. Keep "check the original filing" visible, and consider human review for flagged digests.
-- **Private dashboard** uses basic auth over an SSH tunnel bound to 127.0.0.1. Use SSH keys only (disable password SSH) on the VM.
+- **Private app is internet-facing** (owner decision, Dec 2026: only port 443 is open and Tailscale isn't wanted). Controls: its own hostname/origin, HTTPS + HSTS via Caddy, password + mandatory TOTP, per-user and per-IP sign-in throttling, CSRF tokens on every POST, `SameSite=Lax` + `Secure` + `HttpOnly` session cookie, preview → confirm for every order, per-account limits and emergency stop, checksum-verified postbacks, and an optional `PRIVATE_ALLOWED_NETS` allowlist. Still open: throttling is in memory (resets on restart), and there's no alert on new-device sign-in. Consider setting `PRIVATE_ALLOWED_NETS` if your networks are stable.
 - **Dependency pinning:** requirements use ranges. Generate a lock file with hashes (`pip-compile --generate-hashes`) before production.
 
 ## Controls in CI

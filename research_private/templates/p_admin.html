@@ -11,9 +11,8 @@
 <label>Username<input name="username" required></label><label>Name<input name="display_name"></label><label>Temporary password (12+)<input name="password" type="password" minlength="12" required></label>
 <label>Relation<select name="relation">{% for k, v in relations.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label></div>
 <button class="btn">Add</button> <span class="muted">On first sign-in they set up their authenticator, then replace this temporary password with their own.</span></form></div>
-<div class="card"><h3>Link a Zerodha account</h3><p class="muted">Create a separate Kite Connect app for each person under your developer profile (₹500/month each), with the redirect URL for how that person signs in:
-{% if phone_redirect %}<code>{{ phone_redirect }}</code> if they use the app on their phone or laptop over Tailscale, or {% endif %}<code>{{ tunnel_redirect }}</code> over an SSH tunnel.
-{% if not phone_redirect %}Family on their own phones need Tailscale HTTPS (Kite accepts only <code>https://</code> or <code>http://127.0.0.1</code>): add a Tailscale auth key in kamao.env, enable HTTPS Certificates in the Tailscale admin console, and run <code>sudo kamao-update</code>.{% endif %}
+<div class="card"><h3>Link a Zerodha account</h3><p class="muted">Create a separate Kite Connect app for each person under your developer profile (₹500/month each), and on each app set:
+Redirect URL <code>{{ base_url }}/kite/callback</code> and Postback URL <code>{{ base_url }}/kite/postback</code>.
 Your static IP applies to all of them.</p>
 <form method="post" action="/admin/accounts"><input type="hidden" name="token" value="{{ csrf }}"><div class="row">
 <label>Person<select name="owner_id">{% for u in users if u.active and not accts.get(u.id) %}<option value="{{ u.id }}">{{ u.display_name or u.username }}</option>{% endfor %}</select></label>

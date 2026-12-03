@@ -7,7 +7,7 @@
   python -m research_private.kite snapshot          # holdings / positions / margins
   python -m research_private.kite stream            # live prices + alerts for watchlist + holdings
   python -m research_private.kite daily             # instruments + history + snapshot (scheduler job)
-  python -m research_private.kite serve             # private dashboard on 127.0.0.1:8765
+  python -m research_private.kite serve             # private app (127.0.0.1:8765 locally; https://PRIVATE_DOMAIN in prod)
   python -m research_private.kite schedule          # stream in market hours + 16:15 sync (if logged in)
   python -m research_private.kite logout
 Root / break-glass (run on the server; see deploy/breakglass.sh):
@@ -187,7 +187,8 @@ def main(argv=None):
         else:
             pw, generated = os.environ.pop("KAMAO_ADMIN_PASSWORD", "") or getpass.getpass("Password (12+ chars): "), False
         create_user(a.username, pw, "admin", display_name=a.username, must_change=generated)
-        print("Admin created. Sign in at http://127.0.0.1:8765 and scan the authenticator QR code."
+        print(f"Admin created. Sign in at {settings.PRIVATE_PUBLIC_URL or 'http://127.0.0.1:8765'} and scan the "
+              "authenticator QR code."
               + (" You'll then choose your own password." if generated else ""))
     elif a.cmd in ("breakglass", "reset-mfa", "reset-password", "emergency-stop", "audit"):
         sys.exit(root_command(a))
@@ -215,7 +216,8 @@ def main(argv=None):
     elif a.cmd == "serve":
         import uvicorn
         from .server import app
-        uvicorn.run(app, host=settings.PRIVATE_HOST, port=settings.PRIVATE_PORT)
+        uvicorn.run(app, host=settings.PRIVATE_HOST, port=settings.PRIVATE_PORT, proxy_headers=False,
+                    server_header=False)          # X-Forwarded-For is handled (and checked) by the app
     elif a.cmd == "schedule":
         schedule()
     elif a.cmd == "logout":

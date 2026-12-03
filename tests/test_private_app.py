@@ -197,11 +197,31 @@ def test_private_app_mfa_roles_and_kite_login(people, fake):
     assert "Zerodha connected" in ok.text
 
 
-def test_private_app_rejects_outside_networks():
+def test_private_app_optional_allowlist_uses_caddy_client_ip(monkeypatch):
+    import ipaddress
+    from research_private.kite import server
+    app = server.app
+    assert TestClient(app, client=("203.0.113.9", 5000)).get("/login").status_code == 200   # open by default
+    monkeypatch.setattr(server, "NETS", [ipaddress.ip_network("198.51.100.0/24")])
+    assert TestClient(app, client=("203.0.113.9", 5000)).get("/login").status_code == 403
+    caddy = TestClient(app, client=("172.18.0.7", 5000))                   # Caddy on the Docker network
+    assert caddy.get("/login", headers={"X-Forwarded-For": "198.51.100.20"}).status_code == 200
+    assert caddy.get("/login", headers={"X-Forwarded-For": "198.51.100.20, 203.0.113.9"}).status_code == 403
+    # a direct client can't claim an allowed address
+    assert TestClient(app, client=("203.0.113.9", 5000)).get(
+        "/login", headers={"X-Forwarded-For": "198.51.100.20"}).status_code == 403
+    # Zerodha's servers always reach the postback (checksum decides) and health check
+    outsider = TestClient(app, client=("203.0.113.9", 5000))
+    assert outsider.post("/kite/postback", content=b"{}").status_code == 403
+    assert outsider.get("/healthz").text == "ok"
+
+
+def test_session_cookie_survives_zerodha_redirect():
+    """SameSite=Strict would drop the cookie on the cross-site redirect back from kite.zerodha.com."""
     from research_private.kite.server import app
-    c = TestClient(app, client=("203.0.113.9", 5000))
-    assert c.get("/login").status_code == 403
-    assert TestClient(app, client=("100.101.1.2", 5000)).get("/login").status_code == 200   # Tailscale range
+    r = TestClient(app).get("/login")
+    cookie = r.headers["set-cookie"].lower()
+    assert "samesite=lax" in cookie and "httponly" in cookie
 
 
 # ------------------------------------------------------------------ sentiment
@@ -300,11 +320,13 @@ def test_subadmin_temporary_password_must_be_replaced(people, fake):
     admin = TestClient(app)
     _signin(admin, "kini", "admin-password-1", secrets_)
     page = admin.get("/admin")
-    assert "<code>http://127.0.0.1:8765/kite/callback</code>" in page.text and "Tailscale HTTPS" in page.text
+    assert "<code>http://127.0.0.1:8765/kite/callback</code>" in page.text            # local dev fallback
     from research_private.kite import settings as ks
-    old_url, ks.PRIVATE_PUBLIC_URL = ks.PRIVATE_PUBLIC_URL, "https://kamao.tail1234.ts.net:8443"
+    old_url, ks.PRIVATE_PUBLIC_URL = ks.PRIVATE_PUBLIC_URL, "https://app.trade.digitrust.asia"
     try:
-        assert "<code>https://kamao.tail1234.ts.net:8443/kite/callback</code>" in admin.get("/admin").text
+        text = admin.get("/admin").text
+        assert "<code>https://app.trade.digitrust.asia/kite/callback</code>" in text
+        assert "<code>https://app.trade.digitrust.asia/kite/postback</code>" in text
     finally:
         ks.PRIVATE_PUBLIC_URL = old_url
     r = admin.post("/admin/users", data={"username": "parent", "password": "temporary-pw-123",
@@ -512,3 +534,52 @@ def test_root_cli_commands(people, capsys):
         u = s.query(PrivateUser).filter_by(username="spouse").one()
         u.password_hash, u.must_change_password = accounts._hash("spouse-password"), False
         s.commit()
+
+
+# ------------------------------------------------------------------ Kite postback
+def test_postback_needs_valid_checksum_and_is_recorded_once():
+    import hashlib
+    from research_private.kite import postback
+    from research_private.kite.server import app
+    from research_private.kite.store import KiteSession, OrderUpdate
+    init_db()
+    with Session() as s:                                  # admin's default app has logged in as ZX99
+        s.add(KiteSession(account_id=None, user_id="ZX99", login_time=dt.datetime.now(dt.timezone.utc),
+                          expires_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1), token_encrypted="x"))
+        s.commit()
+    body = {"user_id": "ZX99", "order_id": "2412030001", "order_timestamp": "2026-12-03 10:15:00",
+            "status": "COMPLETE", "tradingsymbol": "INFY", "transaction_type": "BUY", "quantity": 5,
+            "filled_quantity": 5, "average_price": 1510.5}
+    c = TestClient(app, client=("203.0.113.50", 443))
+    bad = dict(body, checksum=hashlib.sha256(b"forged").hexdigest())
+    assert c.post("/kite/postback", json=bad).status_code == 403
+    assert c.post("/kite/postback", json=dict(body, user_id="NOBODY", checksum="x")).status_code == 403
+    assert c.post("/kite/postback", content=b"not json").status_code == 400
+    assert c.post("/kite/postback", content=b"x" * (postback.MAX_BYTES + 1)).status_code == 413
+    good = dict(body, checksum=postback.checksum(body["order_id"], body["order_timestamp"], ksettings.KITE_API_SECRET))
+    assert c.post("/kite/postback", json=good).json() == {"ok": True}
+    assert c.post("/kite/postback", json=good).status_code == 200            # Zerodha retry: no duplicate
+    with Session() as s:
+        rows = s.query(OrderUpdate).filter_by(order_id="2412030001").all()
+    assert len(rows) == 1 and rows[0].account_id is None and rows[0].status == "COMPLETE"
+    assert rows[0].average_price == 1510.5 and "checksum" not in rows[0].payload
+    # a family member's app: verified with that account's own secret, never the admin's
+    from research_private.kite.crypto import encrypt
+    with Session() as s:
+        owner = s.query(PrivateUser).filter(PrivateUser.role != "admin").first()
+        if owner is None:
+            pytest.skip("no sub-admin created earlier in this module")
+        acct = s.query(KiteAccount).filter_by(owner_id=owner.id).first()
+        if acct is None:
+            acct = KiteAccount(owner_id=owner.id, label="fam", api_key="fk", api_secret_enc=encrypt("fam-secret"))
+            s.add(acct)
+        acct.kite_user_id, acct.api_secret_enc = "FM01", encrypt("fam-secret")
+        s.commit()
+        acct_id = acct.id
+    fam = dict(body, user_id="FM01", order_id="2412030002")
+    assert c.post("/kite/postback", json=dict(fam, checksum=postback.checksum(fam["order_id"], fam["order_timestamp"],
+                                                                                ksettings.KITE_API_SECRET))).status_code == 403
+    ok = dict(fam, checksum=postback.checksum(fam["order_id"], fam["order_timestamp"], "fam-secret"))
+    assert c.post("/kite/postback", json=ok).status_code == 200
+    with Session() as s:
+        assert s.query(OrderUpdate).filter_by(order_id="2412030002").one().account_id == acct_id

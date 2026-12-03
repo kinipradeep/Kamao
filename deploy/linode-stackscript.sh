@@ -7,13 +7,13 @@
 # Fields you fill in below are kept by Linode with the deployment: leave the Kite/AI secrets blank here
 # if you prefer, and add them afterwards in /opt/kamao/kamao.env (then run: sudo kamao-update).
 #
-# <UDF name="domain" label="Domain for the public site (blank = use <ip>.sslip.io; point your A record at the Linode first)" default="" />
+# <UDF name="domain" label="Domain for the public site (blank = server IP + .sslip.io; point your A record at the Linode first)" default="" />
 # <UDF name="contact_email" label="Your email (grievance contact + HTTPS notices)" example="you@example.com" />
 # <UDF name="ssh_pubkey" label="Your SSH public key (recommended: disables password and root SSH)" default="" />
 # <UDF name="admin_email" label="Site admin sign-in email (blank = your email above)" default="" />
 # <UDF name="admin_user" label="Private app admin username" default="admin" />
 # <UDF name="site_name" label="Site name" default="Kamao" />
-# <UDF name="tailscale_authkey" label="Tailscale auth key (optional: reach the private app from phones/laptops)" default="" />
+# <UDF name="private_domain" label="Private app hostname (blank = app.<domain>; add an A record for it too)" default="" />
 # <UDF name="kite_api_key" label="Kite Connect API key (optional now; can be added later)" default="" />
 # <UDF name="kite_api_secret" label="Kite Connect API secret" default="" />
 # <UDF name="anthropic_api_key" label="Anthropic API key (optional)" default="" />
@@ -36,7 +36,7 @@ export SSH_PUBKEY="${SSH_PUBKEY:-${ssh_pubkey:-}}"
 export KAMAO_ADMIN_EMAIL="${KAMAO_ADMIN_EMAIL:-${admin_email:-}}"
 export KAMAO_ADMIN_USER="${KAMAO_ADMIN_USER:-${admin_user:-admin}}"
 export SITE_NAME="${SITE_NAME:-${site_name:-Kamao}}"
-export TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-${tailscale_authkey:-}}"
+export PRIVATE_DOMAIN="${PRIVATE_DOMAIN:-${private_domain:-}}"
 export KITE_API_KEY="${KITE_API_KEY:-${kite_api_key:-}}"
 export KITE_API_SECRET="${KITE_API_SECRET:-${kite_api_secret:-}}"
 export ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-${anthropic_api_key:-}}"
