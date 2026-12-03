@@ -230,6 +230,7 @@ WantedBy=timers.target
 EOF
   systemctl daemon-reload
   systemctl enable --now kamao-backup.timer
+  chmod 755 "$KAMAO_DIR/deploy/update.sh" "$KAMAO_DIR/deploy/breakglass.sh"   # runnable even if checked out without +x
   ln -sf "$KAMAO_DIR/deploy/update.sh" /usr/local/bin/kamao-update
   ln -sf "$KAMAO_DIR/deploy/breakglass.sh" /usr/local/bin/kamao-breakglass
 }

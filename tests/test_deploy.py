@@ -203,3 +203,14 @@ def test_installer_breakglass_wiring():
     assert "kamao-breakglass" in sh and " age" in sh.split("apt-get install -yq ca-certificates")[1].split("\n")[0]
     bg = (ROOT / "deploy/breakglass.sh").read_text()
     assert "EUID -eq 0" in bg and "logger -t kamao-breakglass" in bg
+
+
+def test_server_commands_are_executable_in_git():
+    """kamao-update / kamao-breakglass are symlinks to these; without +x even root gets 'Permission denied'."""
+    import subprocess
+    out = subprocess.run(["git", "ls-files", "-s", "deploy", "ops"], cwd=ROOT, capture_output=True, text=True).stdout
+    modes = {line.split()[-1]: line.split()[0] for line in out.splitlines()}
+    for f in ("deploy/update.sh", "deploy/breakglass.sh", "deploy/install.sh", "ops/backup.sh"):
+        assert modes[f] == "100755", f
+    sh = (ROOT / "deploy/install.sh").read_text()
+    assert sh.index('chmod 755 "$KAMAO_DIR/deploy/update.sh"') < sh.index("/usr/local/bin/kamao-update")
