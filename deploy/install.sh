@@ -183,20 +183,19 @@ private_admin() {
 }
 
 site_admin() {
-  if grep -q "^Site admin:" "$CREDS" 2>/dev/null; then return; fi
+  if grep -q "^Site admin" "$CREDS" 2>/dev/null; then return; fi
   local email; email="$(summary "['site_admin_email']")"
   if [[ -z "$email" ]]; then
-    warn "no CONTACT_EMAIL / KAMAO_ADMIN_EMAIL set: site admin not created (see next steps in $CREDS)"
+    warn "no CONTACT_EMAIL / KAMAO_ADMIN_EMAIL set: run  sudo kamao-admin invite you@example.com --admin"
     return
   fi
-  log "Creating the public site admin '$email' (authenticator is set up at first sign-in)"
-  local pw rc=0; pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
-  printf '%s\n' "$pw" | compose exec -T web python -m invplat.cli create-admin "$email" --password-stdin \
-    >/dev/null 2>&1 || rc=$?
+  log "Creating a one-time admin invitation for '$email'"
+  local out rc=0
+  out="$(compose exec -T web python -m invplat.cli invite "$email" --admin --days 14 2>&1)" || rc=$?
   case $rc in
-    0) SITE_ADMIN_LINE="Site admin:    $email / $pw   (one-time: scan the QR at /login, then choose your own password)" ;;
-    3) SITE_ADMIN_LINE="Site admin:    $email (account already existed: password unchanged, admin rights on)" ;;
-    *) warn "site admin creation failed (exit $rc); run: docker compose exec web python -m invplat.cli create-admin $email" ;;
+    0) SITE_ADMIN_LINE="Site admin invitation ($email, valid 14 days, works once): $(printf '%s\n' "$out" | tail -1)" ;;
+    3) SITE_ADMIN_LINE="Site admin:    $email already has an account (forgot the password? sudo kamao-admin reset-password $email)" ;;
+    *) warn "admin invitation failed (exit $rc); run: sudo kamao-admin invite $email --admin" ;;
   esac
 }
 
@@ -233,6 +232,8 @@ EOF
   chmod 755 "$KAMAO_DIR/deploy/update.sh" "$KAMAO_DIR/deploy/breakglass.sh"   # runnable even if checked out without +x
   ln -sf "$KAMAO_DIR/deploy/update.sh" /usr/local/bin/kamao-update
   ln -sf "$KAMAO_DIR/deploy/breakglass.sh" /usr/local/bin/kamao-breakglass
+  chmod 755 "$KAMAO_DIR/deploy/admin.sh"
+  ln -sf "$KAMAO_DIR/deploy/admin.sh" /usr/local/bin/kamao-admin
 }
 
 # ------------------------------------------------------------------ 11. report
@@ -242,7 +243,7 @@ report() {
     ADMIN_LINE="$(grep -m1 '^Private app admin:' "$CREDS" || true)"
   fi
   if [[ -z "${SITE_ADMIN_LINE:-}" && -f "$CREDS" ]]; then
-    SITE_ADMIN_LINE="$(grep -m1 '^Site admin:' "$CREDS" || true)"
+    SITE_ADMIN_LINE="$(grep -m1 '^Site admin' "$CREDS" || true)"
   fi
   local domain; domain="$(summary "['domain']")"
   local pdomain; pdomain="$(summary "['private_domain']")"
@@ -252,7 +253,7 @@ report() {
   {
     echo "Kamao — installed $(date '+%F %H:%M %Z')"
     echo
-    echo "Public site:   https://$domain"
+    echo "Members site:  https://$domain   (invitation-only)"
     echo "Server IPv4:   $PUBLIC_IP   <- whitelist this as your static IP on developers.kite.trade"
     if [[ -n "${SITE_ADMIN_LINE:-}" ]]; then echo "$SITE_ADMIN_LINE"; fi
     echo "${ADMIN_LINE:-Private app admin: see earlier copy of this file}"
@@ -261,14 +262,9 @@ report() {
     echo "Kite postback: https://$pdomain/kite/postback"
     echo
     echo "Next steps:"
-    if [[ -n "${SITE_ADMIN_LINE:-}" ]]; then
-      echo " 1. Sign in at https://$domain/login with the site admin above. The first sign-in shows a QR code:"
-      echo "    scan it in your authenticator app, enter the 6-digit code, and save the 10 recovery codes."
-      echo "    Both apps make the admin set up the authenticator at first sign-in."
-    else
-      echo " 1. Create the site admin:  cd $KAMAO_DIR && docker compose exec web python -m invplat.cli create-admin you@example.com"
-      echo "    Your first sign-in will ask you to set up the authenticator app."
-    fi
+    echo " 1. Open the site admin invitation above, choose your password and scan the QR code with your"
+    echo "    authenticator app. Then invite everyone else from https://$domain/admin/people (invitation-only site)."
+    echo "    Locked out? sudo kamao-admin reset-password you@example.com   (or: sudo kamao-admin users)"
     [[ "$kite" == "True" ]] || echo " 2. Add KITE_API_KEY / KITE_API_SECRET to $KAMAO_CONFIG and run: kamao-update"
     echo " 3. On every Kite app set the redirect and postback URLs shown above."
     if [[ "$(summary "['backup_encrypted']")" != "True" ]]; then

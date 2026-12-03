@@ -95,18 +95,36 @@ def _token(c, path):
 
 
 def test_site_flow():
+    from invplat import invites
     c = TestClient(app)
-    home = c.get("/")
-    assert home.status_code == 200 and "Board Meeting Intimation" in home.text and "Infosys wins" in home.text
-    assert "not registered with SEBI" in home.text
-    teaser = c.get("/c/ACMEPOWER")
-    assert "Sign up free to see the full dossier" in teaser.text and "key managerial personnel</h2>" not in teaser.text
-    r = c.post("/signup", data={"email": "a@b.in", "password": "short", "consent_account": "yes",
-                                "token": _token(c, "/signup")})
+    # members only: nothing is visible before signing in, and there is no sign-up
+    for path in ("/", "/companies?q=tcs", "/c/ACMEPOWER", "/calendar", "/news", "/about", "/account", "/admin"):
+        r = c.get(path, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/login"), path
+        assert "Board Meeting" not in r.text and "Rajesh" not in r.text
+    assert c.get("/c/ACMEPOWER", follow_redirects=False).headers["location"] == "/login?next=/c/ACMEPOWER"
+    assert c.post("/watch/INE467B01029", data={}).status_code == 401
+    assert c.get("/signup", follow_redirects=False).headers["location"] == "/login?invite_only=1"
+    assert "invitation-only" in c.get("/signup").text
+    assert c.get("/robots.txt").text == "User-agent: *\nDisallow: /\n"
+    assert c.get("/login").headers["x-robots-tag"] == "noindex, nofollow"
+    assert c.get("/privacy").status_code == 200                       # the notice people agree to stays readable
+    assert "Invitation not valid" in c.get("/invite/not-a-real-token").text
+
+    _inv, raw = invites.create("Kini@Example.in", name="Kini")
+    page = c.get(f"/invite/{raw}").text
+    assert "kini@example.in" in page and "Create your account" in page
+    r = c.post(f"/invite/{raw}", data={"password": "short", "confirm": "short", "consent_account": "yes",
+                                       "token": _token(c, f"/invite/{raw}")})
     assert "at least 10" in r.text
-    r = c.post("/signup", data={"email": "kini@example.in", "password": "correct horse 42", "name": "Kini",
-                                "consent_account": "yes", "token": _token(c, "/signup")}, follow_redirects=True)
-    assert "Your account" in r.text
+    r = c.post(f"/invite/{raw}", data={"password": "correct horse 42", "confirm": "correct horse 43",
+                                       "consent_account": "yes", "token": _token(c, f"/invite/{raw}")})
+    assert "don&#39;t match" in r.text or "don't match" in r.text
+    r = c.post(f"/invite/{raw}", data={"password": "correct horse 42", "confirm": "correct horse 42", "name": "Kini",
+                                       "consent_account": "yes", "token": _token(c, f"/invite/{raw}")},
+               follow_redirects=True)
+    assert "Board Meeting Intimation" in r.text and "Infosys wins" in r.text and "not registered with SEBI" in r.text
+    assert "Invitation not valid" in TestClient(app).get(f"/invite/{raw}").text      # single use
     full = c.get("/c/ACMEPOWER").text
     assert "Rajesh Kumar Gupta" in full and "Governance signals" in full and "2 director/KMP resignation" in full
     tcs = c.get("/c/TCS").text
@@ -116,15 +134,38 @@ def test_site_flow():
     assert "TCS" in cal and "ACMEPOWER" not in cal
     data = c.get("/account/export").json()
     assert data["watchlist"] == ["INE467B01029"] and data["consents"][0]["purpose"] == "account"
-    assert c.post("/signup", data={"email": "x@y.in", "password": "x" * 12}).status_code == 400   # CSRF
+    assert c.post(f"/invite/{raw}", data={"password": "x" * 12}).status_code == 400   # CSRF
     r = c.post("/account/delete", data={"password": "wrong password", "token": _token(c, "/account")},
                follow_redirects=False)
     assert r.status_code == 400                                     # deletion needs the password
     r = c.post("/account/delete", data={"password": "correct horse 42", "token": _token(c, "/account")},
                follow_redirects=False)
-    assert r.status_code == 303
+    assert r.status_code == 303 and r.headers["location"] == "/login?deleted=1"
     assert c.post("/login", data={"email": "kini@example.in", "password": "correct horse 42",
                                   "token": _token(c, "/login")}).text.count("incorrect") == 1
+
+
+def test_invitation_rules():
+    from invplat import invites
+    from invplat.db import Invite
+    with __import__("pytest").raises(invites.InviteError):
+        invites.create("not-an-email")
+    first, raw1 = invites.create("pal@example.in")
+    second, raw2 = invites.create("pal@example.in")                  # a new link replaces the old one
+    assert invites.find(raw1) is None and invites.find(raw2) is not None
+    with Session() as s:
+        assert s.get(Invite, first.id).revoked_at is not None
+        assert len(s.get(Invite, second.id).token_hash) == 64 and raw2 not in s.get(Invite, second.id).token_hash
+        s.get(Invite, second.id).expires_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+        s.commit()
+    assert invites.find(raw2) is None                                # expired
+    _i, raw3 = invites.create("pal@example.in")
+    invites.revoke(_i.id, None)
+    assert invites.find(raw3) is None                                # revoked
+    _i, raw4 = invites.create("pal@example.in")
+    invites.accept(raw4, "Pal", "a long password 1", alerts=False)
+    with __import__("pytest").raises(invites.InviteError, match="already has an account"):
+        invites.create("pal@example.in")
 
 
 def test_no_advice_language_in_templates():

@@ -14,11 +14,11 @@ invplat/
     digest.py            Claude summaries of filing PDFs (factual only, advice words blocked)
     fundamentals.py      financials from exchange XBRL results
     flows.py             bulk/block deals (stored; shown publicly only after a data licence)
-  web/                   FastAPI site: home, company dossier, calendar, news, signup/login,
+  web/                   FastAPI members' site (invitation-only): home, dossier, calendar, news, login, admin console,
                          account (watchlist, consent, export, delete), privacy notice, admin
   cli.py                 run any agent, or `schedule` for the worker
 research_private/        your stockagent (Kite, Graham/Piotroski/Buffett, prediction): never exposed
-tests/test_e2e.py        agents -> DB -> site, signup, CSRF, DPDP flows, advice-wording linter
+tests/test_e2e.py        agents -> DB -> site, members-only gate, invitations, CSRF, DPDP flows, advice-wording linter
 ```
 
 ## Deploy on Linode (one click)
@@ -57,6 +57,19 @@ sudo bash install.sh                      # then edit /opt/kamao/kamao.env and r
 - On developers.kite.trade: whitelist the server IPv4 as your static IP, and on every app set the redirect URL to `https://<PRIVATE_DOMAIN>/kite/callback` and the postback URL to `https://<PRIVATE_DOMAIN>/kite/postback`.
 - Optional off-site backups: configure an `rclone` remote named `kamao-backup` (e.g. Linode Object Storage). The backup script copies to it automatically.
 - Optional daily browser capture: `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures` in root's crontab at 19:15.
+
+## Invitation-only access
+Nothing on the site is public: every page except **Log in**, the invitation page and the privacy notice needs an account, search engines are told not to index it, and there is no sign-up. People join by **invitation**:
+
+- **From the browser:** Admin → **People & invitations** → enter their email (and Member or Admin) → **Create invitation link** → **Copy link**, **Send by email** or **Send on WhatsApp**. The link works once and expires (1 to 30 days; 7 by default). The person chooses their own password and agrees to the privacy notice; admins also set up an authenticator before they see anything.
+- **From the server:** `sudo kamao-admin invite you@example.com --admin` prints a link. This is the easiest way to get your own first admin account, or back in if you're locked out.
+
+**Admin console (`/admin`):**
+- **Overview:** people, who signed in this week, open invitations, data counts, and each data agent's last run with a **Run now** button.
+- **People & invitations:** invite, revoke an open invitation, and per person: **Reset password** (one-time temporary password shown once), **Reset authenticator** (lost phone), **Sign out everywhere**, **Make admin / Remove admin**, **Switch off / Switch on** (blocks sign-in, keeps their data), **Delete** (account, watchlist and consents). You can't switch off, demote or delete yourself, so there's always an admin.
+- **Activity log:** every invitation, reset, role or access change and manual agent run, with who did it.
+
+**Server command** (root): `sudo kamao-admin users | invite EMAIL [--admin] | reset-password EMAIL | reset-mfa EMAIL | make-admin EMAIL | disable EMAIL | enable EMAIL`.
 
 ## Admin sign-in (MFA)
 Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On an admin's first sign-in (installer-created or after `make-admin`), you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.

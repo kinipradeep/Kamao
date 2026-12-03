@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block title %}Activity · Admin · {{ site }}{% endblock %}{% block body %}
+<h1>Admin</h1>{% include "_admin_nav.html" %}
+<p class="muted">Every invitation, reset, role or access change and manual agent run, newest first.</p>
+<table class="tbl"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Person / item</th><th>Detail</th></tr></thead><tbody>
+{% for r in rows %}<tr><td class="nowrap">{{ r.at|ist }}</td><td>{{ r.actor }}</td><td>{{ r.action.replace('_', ' ') }}</td><td>{{ r.target or '' }}</td><td class="small">{{ r.detail or '' }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">Nothing yet.</td></tr>{% endfor %}</tbody></table>{% endblock %}

@@ -8,8 +8,11 @@
   python -m invplat.cli digest
   python -m invplat.cli xbrl                 # fundamentals from data/inbox/xbrl
   python -m invplat.cli schedule             # run everything on a timetable (worker container)
+  python -m invplat.cli invite you@example.com --admin  # one-time invitation link (members: drop --admin)
+  python -m invplat.cli users                         # who has an account, role, authenticator, last sign-in
+  python -m invplat.cli enable / disable you@example.com  # let someone sign in / stop them
   python -m invplat.cli create-admin you@example.com  # new admin; password prompted (installer: --password-stdin)
-  python -m invplat.cli make-admin you@example.com    # promote an existing signed-up user
+  python -m invplat.cli make-admin you@example.com    # promote an existing account
   python -m invplat.cli reset-mfa you@example.com     # lost phone + recovery codes
   python -m invplat.cli reset-password you@example.com  # forgotten: prints a temporary one (must be replaced)
 """
@@ -88,6 +91,11 @@ def main(argv=None):
     p = sub.add_parser("create-admin"); p.add_argument("email"); p.add_argument("--name", default="")
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
     p = sub.add_parser("make-admin"); p.add_argument("email")
+    p = sub.add_parser("invite"); p.add_argument("email"); p.add_argument("--admin", action="store_true")
+    p.add_argument("--name", default=""); p.add_argument("--days", type=int, default=0)
+    sub.add_parser("users")
+    p = sub.add_parser("enable"); p.add_argument("email")
+    p = sub.add_parser("disable"); p.add_argument("email")
     p = sub.add_parser("reset-mfa"); p.add_argument("email")
     p = sub.add_parser("reset-password"); p.add_argument("email")
     a = ap.parse_args(argv)
@@ -113,23 +121,59 @@ def main(argv=None):
                 sys.exit(EXISTS)
         case "make-admin":
             with Session() as s:
-                u = s.query(User).filter_by(email=a.email.lower()).one()
+                u = s.query(User).filter_by(email=a.email.strip().lower()).one_or_none()
+                if not u:
+                    sys.exit(f"No account for {a.email}. Create one with:  invite {a.email} --admin")
                 u.is_admin = True
                 u.session_epoch = (u.session_epoch or 0) + 1   # must sign in again (and enrol MFA)
                 s.commit()
                 print("ok: next sign-in requires two-step verification setup")
+        case "invite":
+            from . import invites
+            try:
+                inv, raw = invites.create(a.email, is_admin=a.admin, name=a.name, days=a.days or None)
+            except invites.InviteError as e:
+                print(e, file=sys.stderr)
+                sys.exit(EXISTS)
+            print(f"Invitation for {inv.email} ({'admin' if inv.is_admin else 'member'}), works once, "
+                  f"expires {inv.expires_at:%d %b %Y %H:%M} UTC:\n{invites.link(raw)}")
+        case "users":
+            with Session() as s:
+                rows = s.query(User).order_by(User.is_admin.desc(), User.email).all()
+            for u in rows:
+                last = u.last_login_at.strftime("%Y-%m-%d %H:%M") if u.last_login_at else "never"
+                print(f"{u.email:40} {'admin ' if u.is_admin else 'member'} auth={'on ' if u.mfa_enabled else 'off'} "
+                      f"{'OFF ' if u.disabled else ''}last={last}")
+            if not rows:
+                print("No accounts yet. Create one:  invite you@example.com --admin")
+        case "enable" | "disable":
+            from . import invites
+            with Session() as s:
+                u = s.query(User).filter_by(email=a.email.strip().lower()).one_or_none()
+                if not u:
+                    sys.exit(f"No account for {a.email}")
+                u.disabled = a.cmd == "disable"
+                if u.disabled:
+                    u.session_epoch = (u.session_epoch or 0) + 1
+                invites.audit(s, "server", a.cmd, u.email)
+                s.commit()
+            print(f"{a.email}: sign-in {'switched off' if a.cmd == 'disable' else 'allowed'}")
         case "reset-password":
             import secrets as _secrets
             pw = _secrets.token_urlsafe(15)
             with Session() as s:
-                u = s.query(User).filter_by(email=a.email.lower()).one()
+                u = s.query(User).filter_by(email=a.email.strip().lower()).one_or_none()
+                if not u:
+                    sys.exit(f"No account for {a.email}. Create one with:  invite {a.email} --admin")
                 u.password_hash, u.must_change_password = sec.hash_password(pw), True
                 u.session_epoch = (u.session_epoch or 0) + 1
                 s.commit()
             print(f"Temporary password for {u.email}: {pw}\n(shown once; must be replaced after signing in)")
         case "reset-mfa":
             with Session() as s:
-                u = s.query(User).filter_by(email=a.email.lower()).one()
+                u = s.query(User).filter_by(email=a.email.strip().lower()).one_or_none()
+                if not u:
+                    sys.exit(f"No account for {a.email}. Create one with:  invite {a.email} --admin")
                 u.mfa_enabled, u.mfa_secret_enc, u.mfa_last_step, u.recovery_hashes = False, None, None, []
                 u.session_epoch = (u.session_epoch or 0) + 1
                 s.commit()

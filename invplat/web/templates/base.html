@@ -5,12 +5,13 @@
 <body>
 <header class="top"><div class="wrap bar">
   <a class="brand" href="/">{{ site }}</a>
-  <nav><a href="/companies">Companies</a><a href="/calendar">Calendar</a><a href="/news">News</a><a href="/about">What we track</a></nav>
+  {% if user %}<nav><a href="/companies">Companies</a><a href="/calendar">Calendar</a><a href="/news">News</a><a href="/about">What we track</a>{% if user.is_admin %}<a href="/admin" class="admin-link">Admin</a>{% endif %}</nav>{% endif %}
   <div class="me">{% if user %}<a href="/account">{{ user.name or user.email }}</a>
     <form method="post" action="/logout" class="inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Log out</button></form>
-  {% else %}<a href="/login">Log in</a><a class="btn" href="/signup">Sign up free</a>{% endif %}</div>
+  {% else %}<span class="muted small">Members only</span><a href="/login">Log in</a>{% endif %}</div>
 </div></header>
 <main class="wrap">{% block body %}{% endblock %}</main>
 <footer class="wrap foot"><p class="disc">{{ disclaimer }}</p>
-<p><a href="/privacy">Privacy notice</a> · <a href="/about">Sources and methodology</a> · Grievances: {{ contact }}</p></footer>
+<p><a href="/privacy">Privacy notice</a>{% if user %} · <a href="/about">Sources and methodology</a>{% endif %} · Grievances: {{ contact }}</p></footer>
+<script src="/static/app.js" defer></script>
 </body></html>

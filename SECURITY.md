@@ -22,6 +22,11 @@ Scope: `invplat/` (public site, agents) and `research_private/` (Kite, research)
 | 13 | Missing headers when run without Caddy | Low | Fixed: app sets CSP, XFO, nosniff, Referrer-Policy, no-store on auth pages |
 | 14 | `autobahn` 19.11.2 (pinned by `kiteconnect`): PYSEC-2020-25, PYSEC-2026-4027 | Low | Accepted: both affect WebSocket servers; we only run the client to Zerodha. Ignored in CI with this justification |
 
+## Access model (Dec 2026)
+- Members' site is **invitation-only**: a gate in front of every route except login, invitation acceptance and the privacy notice; no sign-up; `noindex` + `robots.txt` disallow.
+- Invitations: 256-bit random token, only its SHA-256 stored, single use, expiry 1 to 30 days, one live invitation per email (a new one revokes the old), per-IP throttling.
+- Admin console actions are POST + CSRF + fresh admin MFA, and are all written to an audit log. Admins can't switch off, demote or delete themselves. Switched-off accounts get the same generic sign-in error as a wrong password.
+
 ## Open items (not yet fixed)
 - **Email verification** before any alert email is sent (DPDP: confirm the email owner consented). Signup also reveals whether an email is registered; fix both together.
 - **Prompt injection** in filing text sent to the digest model. Output is escaped, flags are allow-listed and advice words are stripped, but a hostile PDF could still produce a misleading summary. Keep "check the original filing" visible, and consider human review for flagged digests.
