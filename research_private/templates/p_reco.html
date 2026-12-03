@@ -3,30 +3,49 @@
 <p class="muted">The scanner checks the most liquid NSE stocks every trading evening (Chartink-style setups on Zerodha candles, plus your Screener / Chartink lists), adds the forecast engine, fundamentals and news, and asks your AI models for a second opinion. You choose what to trade and how much; every pick is scored afterwards so the system learns which setups work.</p>
 <p><a class="btn {{ '' if tab == 'short' else 'ghost' }}" href="/recommendations?tab=short">Short term · days to 2 weeks ({{ counts.short }})</a>
 <a class="btn {{ '' if tab == 'long' else 'ghost' }}" href="/recommendations?tab=long">Long term · months ({{ counts.long }})</a>
+<a class="btn {{ '' if tab == 'intraday' else 'ghost' }}" href="/recommendations?tab=intraday">Day trade · today ({{ counts.intraday }})</a>
+<a class="btn {{ '' if tab == 'btst' else 'ghost' }}" href="/recommendations?tab=btst">Buy today, sell tomorrow ({{ counts.btst }})</a>
 <a class="muted" href="/recommendations?tab={{ tab }}&hide_avoid={{ 0 if hide_avoid else 1 }}" style="margin-left:12px">{{ 'Show' if hide_avoid else 'Hide' }} picks an AI said to avoid</a></p>
-{% if scan.running %}<p class="warn">Scan running… it takes a few minutes (longer the first time while price history downloads). Refresh to see the new lists.</p>
-{% elif scan.error %}<p class="err">Last scan failed: {{ scan.error }}</p>
-{% elif scan.summary %}<p class="ok">Scanned {{ scan.summary.scanned }} stocks, {{ scan.summary.candidates }} matched a setup or your lists.</p>{% endif %}
-{% if me.role == 'admin' %}<form method="post" action="/recommendations/run" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost" {{ 'disabled' if scan.running }}>Run the scan now</button></form>
-<span class="muted">Runs by itself every weekday at 16:45. Log in to Zerodha first for fresh prices.</span>{% endif %}</div>
+<p class="muted">Schedule (weekdays, IST): <b>08:20</b> pre-market short + long term · <b>09:25</b> day trade · <b>15:00</b> buy today, sell tomorrow · <b>16:45</b> after-close short + long term. Day trade and BTST read live Zerodha prices, so log in to Zerodha each morning before 09:25.</p>
+{% if scan.running %}<p class="warn">{{ mode_label }} scan running… refresh in a minute or two.</p>
+{% elif scan.error %}<p class="err">Last {{ mode_label|lower }} scan failed: {{ scan.error }}</p>
+{% elif scan.summary %}<p class="ok">{{ mode_label }}: scanned {{ scan.summary.scanned }} stocks{% if scan.summary.candidates is defined %}, {{ scan.summary.candidates }} matched{% endif %}.</p>{% endif %}
+{% if me.role == 'admin' %}<form method="post" action="/recommendations/run" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="{{ mode }}"><button class="btn ghost" {{ 'disabled' if scan.running }}>Run the {{ mode_label|lower }} scan now</button></form>{% endif %}</div>
 
 {% for r in rows %}{% set takes = r.llm.values()|selectattr('verdict', 'equalto', 'take')|list %}{% set avoids = r.llm.values()|selectattr('verdict', 'equalto', 'avoid')|list %}
 <div class="card">
 <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline">
 <div><span class="big">#{{ r.rank }} {{ r.symbol }}</span> <span class="muted">score {{ '%.0f'|format(r.score) }}/100 · close ₹{{ '%.2f'|format(r.close) }}</span>
+{% set st = status.get(r.idea_id) %}{% if st %} <span class="{{ 'ok' if st.state == 'target' or (st.state == 'open' and st.ret_pct > 0) else 'err' if st.state == 'stop' or st.ret_pct < 0 else 'warn' }}" style="padding:2px 8px">{% if st.state == 'open' %}since pick {{ '%+.1f'|format(st.ret_pct) }}%{% elif st.state == 'target' %}target hit {{ '%+.1f'|format(st.ret_pct) }}%{% elif st.state == 'stop' %}stopped out {{ '%+.1f'|format(st.ret_pct) }}%{% else %}closed {{ '%+.1f'|format(st.ret_pct) }}%{% endif %}</span>{% endif %}
 {% if takes %} <span class="ok" style="padding:2px 8px">AI: take ×{{ takes|length }}</span>{% endif %}{% if avoids %} <span class="err" style="padding:2px 8px">AI: avoid ×{{ avoids|length }}</span>{% endif %}</div>
-<a class="btn" href="/trade?symbol={{ r.symbol|urlencode }}&side=BUY&price={{ r.entry }}&stop={{ r.stop }}&target={{ r.target }}&source={{ ('idea:' ~ r.idea_id) if r.idea_id else 'reco' }}">Trade this plan</a></div>
+<a class="btn" href="/trade?symbol={{ r.symbol|urlencode }}&side=BUY&price={{ r.entry }}&stop={{ r.stop }}&target={{ r.target }}&product={{ 'MIS' if r.horizon == 'intraday' else 'CNC' }}&source={{ ('idea:' ~ r.idea_id) if r.idea_id else 'reco' }}">Trade this plan</a></div>
 <table style="margin-top:8px"><tr><th>Entry</th><th>Stop</th><th>Target</th><th>Reward:risk</th><th>Hold up to</th><th>Suggested qty</th><th>Forecast</th></tr>
 <tr><td>₹{{ '%.2f'|format(r.entry) }}</td><td class="neg">₹{{ '%.2f'|format(r.stop) }} ({{ '%.1f'|format((r.stop / r.entry - 1) * 100) }}%)</td>
-<td class="pos">₹{{ '%.2f'|format(r.target) }} (+{{ '%.1f'|format((r.target / r.entry - 1) * 100) }}%)</td><td>{{ r.rr }}</td><td>{{ r.hold_days }} days</td><td>{{ r.qty or '—' }}</td>
+<td class="pos">₹{{ '%.2f'|format(r.target) }} (+{{ '%.1f'|format((r.target / r.entry - 1) * 100) }}%)</td><td>{{ r.rr }}</td><td>{{ 'today, exit by 15:15' if r.hold_days == 0 else 'sell tomorrow' if r.horizon == 'btst' else (r.hold_days ~ ' days') }}</td><td>{{ r.qty or '—' }}</td>
 <td>{% if r.p_up is not none %}P(up) {{ '%.0f'|format(r.p_up * 100) }}%, {{ '%+.1f'|format(r.exp_pct or 0) }}%{% else %}—{% endif %}</td></tr></table>
 <p><b>Why</b></p><ul>{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>
 {% if r.flags %}<p class="warn">Watch out: {{ r.flags|join(' · ') }}</p>{% endif %}
 {% for pid, v in r.llm.items() %}<p><b>{{ pid }}</b>: <b class="{{ 'pos' if v.verdict == 'take' else 'neg' if v.verdict == 'avoid' else '' }}">{{ v.verdict }}</b> (conviction {{ v.conviction }}/5, P(up) {{ '%.0f'|format(v.p_up * 100) }}%) — {{ v.thesis }}
 {% if v.risks %}<br><span class="muted">Risks: {{ v.risks|join('; ') }}</span>{% endif %}{% if not v.plan_ok or v.plan_note %}<br><span class="muted">Plan: {{ v.plan_note }}</span>{% endif %}</p>{% endfor %}
-<details><summary class="muted">Numbers</summary><p class="muted">50/150/200-day {{ '%.1f'|format(r.facts.sma50) }} / {{ '%.1f'|format(r.facts.sma150) }} / {{ '%.1f'|format(r.facts.sma200) }} · RSI {{ '%.0f'|format(r.facts.rsi14) }} · daily range {{ '%.1f'|format(r.facts.atr_pct) }}% · volume {{ '%.1f'|format(r.facts.vol_ratio) }}× · 52-week {{ '%.1f'|format(r.facts.lo52) }}–{{ '%.1f'|format(r.facts.hi52) }} · 6m vs NIFTY {{ '%+.1f'|format(r.facts.rs_6m * 100) }}%{% if r.facts.fund_score is not none %} · fundamentals {{ '%.0f'|format(r.facts.fund_score) }}/100{% endif %} · traded ₹{{ '%.0f'|format(r.facts.value_cr) }} Cr/day</p></details>
+{% if r.horizon in ('intraday', 'btst') %}<details><summary class="muted">Numbers</summary><p class="muted">open {{ r.facts.open }} · high {{ r.facts.high }} · low {{ r.facts.low }} · VWAP {{ '%.2f'|format(r.facts.vwap) }} · change {{ '%+.1f'|format(r.facts.chg_pct) }}% · gap {{ '%+.1f'|format(r.facts.gap_pct) }}% · volume {{ '%.1f'|format(r.facts.rel_vol) }}× normal · yesterday's high {{ r.facts.prev_high }} · 20-day high {{ r.facts.high20 }} · daily range {{ '%.1f'|format(r.facts.atr_pct) }}%</p></details>
+{% else %}<details><summary class="muted">Numbers</summary><p class="muted">50/150/200-day {{ '%.1f'|format(r.facts.sma50) }} / {{ '%.1f'|format(r.facts.sma150) }} / {{ '%.1f'|format(r.facts.sma200) }} · RSI {{ '%.0f'|format(r.facts.rsi14) }} · daily range {{ '%.1f'|format(r.facts.atr_pct) }}% · volume {{ '%.1f'|format(r.facts.vol_ratio) }}× · 52-week {{ '%.1f'|format(r.facts.lo52) }}–{{ '%.1f'|format(r.facts.hi52) }} · 6m vs NIFTY {{ '%+.1f'|format(r.facts.rs_6m * 100) }}%{% if r.facts.fund_score is not none %} · fundamentals {{ '%.0f'|format(r.facts.fund_score) }}/100{% endif %} · traded ₹{{ '%.0f'|format(r.facts.value_cr) }} Cr/day</p></details>{% endif %}
 </div>
-{% else %}<div class="card"><p>No {{ 'short' if tab == 'short' else 'long' }}-term picks yet.{% if me.role == 'admin' %} Log in to Zerodha (home page), then press <b>Run the scan now</b>.{% endif %}</p></div>{% endfor %}
+{% else %}<div class="card"><p>No picks in this list yet.{% if me.role == 'admin' %} Log in to Zerodha (home page), then press <b>Run the scan now</b>.{% endif %}</p></div>{% endfor %}
+
+{% set rs = record.lists.get(tab) %}
+<div class="card"><h3>Track record · {{ list_label[tab] }} <span class="muted">(last 120 days, every pick whether traded or not)</span></h3>
+{% if rs and rs.closed %}<table><tr><th>Picks</th><th>Closed</th><th>Target hit</th><th>Stopped out</th><th>Time exit</th><th>Win rate</th><th>Avg return</th><th>Avg R</th><th>You traded</th></tr>
+<tr><td>{{ rs.picks }}</td><td>{{ rs.closed }}</td><td class="pos">{{ rs.target }}</td><td class="neg">{{ rs.stop }}</td><td>{{ rs.time }}</td>
+<td>{{ '%.0f'|format(rs.win_rate * 100) }}%</td><td class="{{ 'pos' if rs.avg_ret_pct > 0 else 'neg' }}">{{ '%+.2f'|format(rs.avg_ret_pct) }}%</td><td>{{ '%+.2f'|format(rs.avg_r) }}</td><td>{{ rs.taken }}</td></tr></table>
+{% set setups = record.setups|selectattr('horizon', 'equalto', tab)|selectattr('closed')|list %}
+{% if setups %}<p class="muted" style="margin-top:12px">By setup (the scanner ranks setups by these results):</p><table><tr><th>Setup</th><th>Closed</th><th>Win rate</th><th>Stopped out</th><th>Avg return</th><th>Avg R</th></tr>
+{% for x in setups %}<tr><td>{{ x.setup.replace('_', ' ') }}</td><td>{{ x.closed }}</td><td>{{ '%.0f'|format(x.win_rate * 100) }}%</td><td>{{ x.stop }}</td><td class="{{ 'pos' if x.avg_ret_pct > 0 else 'neg' }}">{{ '%+.2f'|format(x.avg_ret_pct) }}%</td><td>{{ '%+.2f'|format(x.avg_r) }}</td></tr>{% endfor %}</table>{% endif %}
+{% else %}<p class="muted">{% if rs %}{{ rs.picks }} picks so far, none closed yet.{% else %}No picks yet.{% endif %} Each pick is checked every evening against real prices: target hit, stop hit, or closed at the end of its holding time.</p>{% endif %}
+{% set recent = record.recent|selectattr('horizon', 'equalto', tab)|list %}
+{% if recent %}<p class="muted" style="margin-top:12px">Latest results:</p><table><tr><th>Stock</th><th>Picked</th><th>Result</th><th>Return</th><th>R</th><th>Closed</th></tr>
+{% for x in recent[:10] %}<tr><td>{{ x.symbol }}{% if x.taken %} <span class="muted">(traded)</span>{% endif %}</td><td>{{ x.made_on.strftime('%d %b') }}</td><td class="{{ 'pos' if x.outcome == 'target' else 'neg' if x.outcome == 'stop' else '' }}">{{ {'target': 'target hit', 'stop': 'stopped out', 'time': 'time exit'}[x.outcome] }}</td>
+<td class="{{ 'pos' if x.ret_pct > 0 else 'neg' }}">{{ '%+.1f'|format(x.ret_pct) }}%</td><td>{{ '%+.2f'|format(x.r) }}</td><td>{{ x.closed_on.strftime('%d %b') if x.closed_on else '' }}</td></tr>{% endfor %}</table>{% endif %}
+<p class="muted">The AI writes a short lesson on every closed pick; recent lessons go into each new AI review (see <a href="/learning">Learning</a>).</p></div>
 
 {% if chartink_hits %}<div class="card"><h3>Chartink alerts today</h3><table><tr><th>Stock</th><th>Scan</th><th>Price</th><th>Time</th></tr>
 {% for h in chartink_hits %}<tr><td>{{ h.symbol }}</td><td>{{ h.scan }}</td><td>{{ h.price if h.price is not none else '' }}</td><td>{{ h.at }}</td></tr>{% endfor %}</table>

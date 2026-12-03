@@ -598,10 +598,10 @@ def delete_account(request: Request, password: str = Form(""), token: str = Form
 
 # ------------------------------------------------------------------ admin console
 def _agents() -> dict:
-    from ..agents import company_master, digest, filings, flows, news
+    from ..agents import company_master, digest, filings, flows, housekeeping, news
     return {"companies": ("Company list", company_master.run), "filings": ("Filings (last day)", filings.run),
             "news": ("News headlines", news.run), "flows": ("Bulk / block deals", flows.run),
-            "digest": ("AI summaries", digest.run)}
+            "digest": ("AI summaries", digest.run), "housekeeping": ("Clean-up of old data (weekly)", housekeeping.run)}
 
 
 _RUNNING: set[str] = set()

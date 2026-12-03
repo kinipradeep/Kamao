@@ -141,6 +141,16 @@ def skip(idea_id: int):
 
 def simulate(idea: TradeIdea, px: pd.DataFrame) -> tuple[str, float, dt.date] | None:
     d = px.sort_values("date")
+    if idea.horizon == 0:                               # intraday: scored on the same day's candle, exit at the close
+        same = d[pd.to_datetime(d.date).dt.date == idea.made_on]
+        if same.empty:
+            return None
+        r = same.iloc[-1]
+        if r.low <= idea.stop:                          # conservative: the stop counts even if it came first
+            return "stop", idea.stop / idea.entry - 1, idea.made_on
+        if r.high >= idea.target:
+            return "target", idea.target / idea.entry - 1, idea.made_on
+        return "time", float(r.close) / idea.entry - 1, idea.made_on
     d = d[pd.to_datetime(d.date).dt.date > idea.made_on].head(idea.horizon)
     for r in d.itertuples(index=False):
         if r.low <= idea.stop:                          # stop first if both hit the same day

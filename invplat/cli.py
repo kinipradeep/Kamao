@@ -10,6 +10,7 @@
   python -m invplat.cli schedule             # run everything on a timetable (worker container)
   python -m invplat.cli invite you@example.com --admin  # one-time invitation link (members: drop --admin)
   python -m invplat.cli users                         # who has an account, role, authenticator, last sign-in
+  python -m invplat.cli purge [--dry-run]             # delete old data (weekly by itself, Sunday 03:10)
   python -m invplat.cli enable / disable you@example.com  # let someone sign in / stop them
   python -m invplat.cli create-admin you@example.com  # new admin; password prompted (installer: --password-stdin)
   python -m invplat.cli make-admin you@example.com    # promote an existing account
@@ -23,7 +24,7 @@ import os
 import sys
 from . import security as sec, settings
 from .db import Consent, Session, User, init_db
-from .agents import company_master, digest, filings, flows, fundamentals, news
+from .agents import company_master, digest, filings, flows, fundamentals, housekeeping, news
 
 log = logging.getLogger("invplat")
 
@@ -45,6 +46,7 @@ def schedule():
     sch.add_job(safe, "cron", args=[digest.run], minute="7,37", hour="9-23")
     sch.add_job(safe, "cron", args=[flows.run], day_of_week="mon-fri", hour=18, minute=30)
     sch.add_job(safe, "cron", args=[fundamentals.run_inbox], hour=23, minute=15)
+    sch.add_job(safe, "cron", args=[housekeeping.run], day_of_week="sun", hour=3, minute=10)   # old data clean-up
     log.info("scheduler started")
     sch.start()
 
@@ -91,6 +93,8 @@ def main(argv=None):
     p = sub.add_parser("create-admin"); p.add_argument("email"); p.add_argument("--name", default="")
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
     p = sub.add_parser("make-admin"); p.add_argument("email")
+    p = sub.add_parser("purge", help="delete old data (see invplat/agents/housekeeping.py)")
+    p.add_argument("--dry-run", action="store_true", help="only count what would be deleted")
     p = sub.add_parser("set-admin", help="create or update an admin with a password read from stdin (root)")
     p.add_argument("email"); p.add_argument("--name", default="")
     p = sub.add_parser("invite"); p.add_argument("email"); p.add_argument("--admin", action="store_true")
@@ -130,6 +134,10 @@ def main(argv=None):
                 u.session_epoch = (u.session_epoch or 0) + 1   # must sign in again (and enrol MFA)
                 s.commit()
                 print("ok: next sign-in requires two-step verification setup")
+        case "purge":
+            out = housekeeping.clean(dry_run=a.dry_run)
+            print(("Would delete" if a.dry_run else "Deleted") + ": " +
+                  (", ".join(f"{k} {v}" for k, v in out.items() if v) or "nothing (all data is within its retention period)"))
         case "set-admin":
             from . import invites
             email = a.email.strip().lower()

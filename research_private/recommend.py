@@ -340,6 +340,11 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
             bench = candles(settings.BENCHMARK)
         except KeyError:
             bench = None
+    try:                                              # learn from every earlier pick first (traded or not)
+        from . import track
+        track.score_open(use_llm=use_llm)
+    except Exception as e:
+        log.warning("scoring earlier picks failed: %s", e)
     fund = fundamentals_map(list(prices))
     lists = lists_map()
     table = scanner.scan(prices, bench, fund, lists)
@@ -364,15 +369,21 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
             "short": [r["symbol"] for r in out["short"]], "long": [r["symbol"] for r in out["long"]]}
 
 
-def ai_review(out: dict, today: dt.date) -> None:
+def providers() -> list:
+    """AI models used for reviews: RECO_PROVIDERS, else OVERLAY_PROVIDERS; ones without a key are skipped."""
     names = (os.getenv("RECO_PROVIDERS") or os.getenv("OVERLAY_PROVIDERS") or "anthropic,gemini,openai").split(",")
-    providers = []
+    out = []
     for n in (x.strip() for x in names if x.strip() and x.strip() != "lexicon"):
         try:
-            providers.append(llm.get(n))
+            out.append(llm.get(n))
         except ValueError as e:                       # key or model not set: skip that provider
             log.info("AI review: %s skipped (%s)", n, e)
-    if not providers:
+    return out
+
+
+def ai_review(out: dict, today: dt.date) -> None:
+    providers_ = providers()
+    if not providers_:
         return
     from .daily import headlines_for
     from .predict import tracker
@@ -380,7 +391,7 @@ def ai_review(out: dict, today: dt.date) -> None:
     items = headlines_for(syms) if syms else {}
     lessons = bot.recent_lessons()
     for horizon, recs in out.items():
-        for prov in providers:
+        for prov in providers_:
             logged = []
             for rec in recs:
                 v = review(prov, rec, items.get(rec["symbol"], []), lessons)
@@ -403,15 +414,16 @@ def save(today: dt.date, out: dict) -> None:
     """Replace today's lists, and register each pick as a scored trade idea for the learning loop."""
     from .kite.store import Recommendation, Session, TradeIdea, init_db
     init_db()
-    with Session() as s:
-        s.execute(delete(Recommendation).where(Recommendation.run_on == today))
+    with Session() as s:                              # replace only the lists being saved (other scans keep theirs)
+        s.execute(delete(Recommendation).where(Recommendation.run_on == today, Recommendation.horizon.in_(list(out))))
         for horizon, recs in out.items():
             for rank, r in enumerate(recs, 1):
                 takes = [pid for pid, v in r["llm"].items() if v["verdict"] == "take"]
                 idea_id = s.scalar(select(TradeIdea.id).where(TradeIdea.made_on == today, TradeIdea.symbol == r["symbol"]))
                 if idea_id is None:
-                    arms = [f"scan:{k}" if not k.startswith("list:") else k for k in r["setups"]] or ["scan"]
-                    arms += [f"scan+{pid}" for pid in takes]
+                    prefix = {"intraday": "intraday", "btst": "btst"}.get(horizon, "scan")
+                    arms = [f"{prefix}:{k}" if not k.startswith("list:") else k for k in r["setups"]] or [prefix]
+                    arms += [f"{prefix}+{pid}" for pid in takes]
                     idea = TradeIdea(made_on=today, symbol=r["symbol"], p_up=float(r["p_up"] if r["p_up"] is not None else 0.5),
                                      exp_pct=float(r["exp_pct"] or 0.0), entry=r["entry"], stop=r["stop"], target=r["target"],
                                      horizon=r["hold_days"], qty_suggested=r["qty"], arms=arms,
@@ -427,15 +439,32 @@ def save(today: dt.date, out: dict) -> None:
         s.commit()
 
 
-def latest() -> tuple[dt.date | None, dict]:
+HORIZONS = ("short", "long", "intraday", "btst")
+
+
+def latest_days() -> dict[str, dt.date | None]:
+    """Date of the most recent list for each kind (each scan runs at its own time)."""
+    from sqlalchemy import func
     from .kite.store import Recommendation, Session, init_db
     init_db()
     with Session() as s:
-        day = s.scalar(select(Recommendation.run_on).order_by(Recommendation.run_on.desc()).limit(1))
-        if not day:
-            return None, {"short": [], "long": []}
-        rows = s.scalars(select(Recommendation).where(Recommendation.run_on == day).order_by(Recommendation.rank)).all()
-    return day, {"short": [r for r in rows if r.horizon == "short"], "long": [r for r in rows if r.horizon == "long"]}
+        got = dict(s.execute(select(Recommendation.horizon, func.max(Recommendation.run_on))
+                             .group_by(Recommendation.horizon)).all())
+    return {h: got.get(h) for h in HORIZONS}
+
+
+def latest() -> tuple[dt.date | None, dict]:
+    """(most recent day, {kind: that kind's latest list})."""
+    from .kite.store import Recommendation, Session
+    days = latest_days()
+    lists = {h: [] for h in HORIZONS}
+    with Session() as s:
+        for h, day in days.items():
+            if day:
+                lists[h] = s.scalars(select(Recommendation).where(Recommendation.run_on == day, Recommendation.horizon == h)
+                                     .order_by(Recommendation.rank)).all()
+    have = [d for d in days.values() if d]
+    return (max(have) if have else None), lists
 
 
 def add_list(name: str, text: str, today: dt.date | None = None) -> int:

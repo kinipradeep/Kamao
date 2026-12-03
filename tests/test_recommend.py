@@ -106,8 +106,8 @@ def test_full_run_saves_lists_ai_views_and_learning_ideas(reviewer, monkeypatch)
     day = dt.date(2026, 12, 2)
     out = recommend.run(use_llm=True, use_forecast=False, prices=prices, bench=bench, today=day)
     assert "BREAKER" in out["short"] and "LEADER" in out["long"] and "FALLER" not in out["short"] + out["long"]
-    got_day, lists = recommend.latest()
-    assert got_day == day
+    _, lists = recommend.latest()
+    assert recommend.latest_days()["short"] == day
     brk = next(r for r in lists["short"] if r.symbol == "BREAKER")
     assert brk.qty > 0 and brk.qty * (brk.entry - brk.stop) <= 5000 + brk.entry      # ~1% of ₹5 lakh at risk
     assert brk.llm["fakereview:v1"]["verdict"] == "take" and brk.idea_id
