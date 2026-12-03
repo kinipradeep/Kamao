@@ -1,0 +1,38 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card"><h2 style="margin:0">Recommendations{% if day %} <span class="muted">for {{ day.strftime('%a %d %b %Y') }}</span>{% endif %}</h2>
+<p class="muted">The scanner checks the most liquid NSE stocks every trading evening (Chartink-style setups on Zerodha candles, plus your Screener / Chartink lists), adds the forecast engine, fundamentals and news, and asks your AI models for a second opinion. You choose what to trade and how much; every pick is scored afterwards so the system learns which setups work.</p>
+<p><a class="btn {{ '' if tab == 'short' else 'ghost' }}" href="/recommendations?tab=short">Short term · days to 2 weeks ({{ counts.short }})</a>
+<a class="btn {{ '' if tab == 'long' else 'ghost' }}" href="/recommendations?tab=long">Long term · months ({{ counts.long }})</a>
+<a class="muted" href="/recommendations?tab={{ tab }}&hide_avoid={{ 0 if hide_avoid else 1 }}" style="margin-left:12px">{{ 'Show' if hide_avoid else 'Hide' }} picks an AI said to avoid</a></p>
+{% if scan.running %}<p class="warn">Scan running… it takes a few minutes (longer the first time while price history downloads). Refresh to see the new lists.</p>
+{% elif scan.error %}<p class="err">Last scan failed: {{ scan.error }}</p>
+{% elif scan.summary %}<p class="ok">Scanned {{ scan.summary.scanned }} stocks, {{ scan.summary.candidates }} matched a setup or your lists.</p>{% endif %}
+{% if me.role == 'admin' %}<form method="post" action="/recommendations/run" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost" {{ 'disabled' if scan.running }}>Run the scan now</button></form>
+<span class="muted">Runs by itself every weekday at 16:45. Log in to Zerodha first for fresh prices.</span>{% endif %}</div>
+
+{% for r in rows %}{% set takes = r.llm.values()|selectattr('verdict', 'equalto', 'take')|list %}{% set avoids = r.llm.values()|selectattr('verdict', 'equalto', 'avoid')|list %}
+<div class="card">
+<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline">
+<div><span class="big">#{{ r.rank }} {{ r.symbol }}</span> <span class="muted">score {{ '%.0f'|format(r.score) }}/100 · close ₹{{ '%.2f'|format(r.close) }}</span>
+{% if takes %} <span class="ok" style="padding:2px 8px">AI: take ×{{ takes|length }}</span>{% endif %}{% if avoids %} <span class="err" style="padding:2px 8px">AI: avoid ×{{ avoids|length }}</span>{% endif %}</div>
+<a class="btn" href="/trade?symbol={{ r.symbol|urlencode }}&side=BUY&price={{ r.entry }}&stop={{ r.stop }}&target={{ r.target }}&source={{ ('idea:' ~ r.idea_id) if r.idea_id else 'reco' }}">Trade this plan</a></div>
+<table style="margin-top:8px"><tr><th>Entry</th><th>Stop</th><th>Target</th><th>Reward:risk</th><th>Hold up to</th><th>Suggested qty</th><th>Forecast</th></tr>
+<tr><td>₹{{ '%.2f'|format(r.entry) }}</td><td class="neg">₹{{ '%.2f'|format(r.stop) }} ({{ '%.1f'|format((r.stop / r.entry - 1) * 100) }}%)</td>
+<td class="pos">₹{{ '%.2f'|format(r.target) }} (+{{ '%.1f'|format((r.target / r.entry - 1) * 100) }}%)</td><td>{{ r.rr }}</td><td>{{ r.hold_days }} days</td><td>{{ r.qty or '—' }}</td>
+<td>{% if r.p_up is not none %}P(up) {{ '%.0f'|format(r.p_up * 100) }}%, {{ '%+.1f'|format(r.exp_pct or 0) }}%{% else %}—{% endif %}</td></tr></table>
+<p><b>Why</b></p><ul>{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>
+{% if r.flags %}<p class="warn">Watch out: {{ r.flags|join(' · ') }}</p>{% endif %}
+{% for pid, v in r.llm.items() %}<p><b>{{ pid }}</b>: <b class="{{ 'pos' if v.verdict == 'take' else 'neg' if v.verdict == 'avoid' else '' }}">{{ v.verdict }}</b> (conviction {{ v.conviction }}/5, P(up) {{ '%.0f'|format(v.p_up * 100) }}%) — {{ v.thesis }}
+{% if v.risks %}<br><span class="muted">Risks: {{ v.risks|join('; ') }}</span>{% endif %}{% if not v.plan_ok or v.plan_note %}<br><span class="muted">Plan: {{ v.plan_note }}</span>{% endif %}</p>{% endfor %}
+<details><summary class="muted">Numbers</summary><p class="muted">50/150/200-day {{ '%.1f'|format(r.facts.sma50) }} / {{ '%.1f'|format(r.facts.sma150) }} / {{ '%.1f'|format(r.facts.sma200) }} · RSI {{ '%.0f'|format(r.facts.rsi14) }} · daily range {{ '%.1f'|format(r.facts.atr_pct) }}% · volume {{ '%.1f'|format(r.facts.vol_ratio) }}× · 52-week {{ '%.1f'|format(r.facts.lo52) }}–{{ '%.1f'|format(r.facts.hi52) }} · 6m vs NIFTY {{ '%+.1f'|format(r.facts.rs_6m * 100) }}%{% if r.facts.fund_score is not none %} · fundamentals {{ '%.0f'|format(r.facts.fund_score) }}/100{% endif %} · traded ₹{{ '%.0f'|format(r.facts.value_cr) }} Cr/day</p></details>
+</div>
+{% else %}<div class="card"><p>No {{ 'short' if tab == 'short' else 'long' }}-term picks yet.{% if me.role == 'admin' %} Log in to Zerodha (home page), then press <b>Run the scan now</b>.{% endif %}</p></div>{% endfor %}
+
+{% if me.role == 'admin' %}<div class="card"><h3>Add a Chartink or Screener list</h3>
+<p class="muted">Paste the stocks from a Chartink scan or a Screener screen (symbols separated by commas or new lines, or the CSV export). They join the next scan for 7 days and get the same analysis. The daily browser capture adds your saved screens automatically.</p>
+<form method="post" action="/recommendations/list"><input type="hidden" name="token" value="{{ csrf }}">
+<label>List name<input name="name" placeholder="e.g. Chartink 20-day breakout" maxlength="24"></label>
+<label>Symbols or CSV<textarea name="symbols" rows="4" style="width:100%;font:inherit" placeholder="TATAMOTORS, POLYCAB, KPITTECH"></textarea></label>
+<button class="btn ghost">Add list</button></form>
+{% if screens %}<p class="muted">Lists used in the next scan: {% for n, syms in screens.items() %}<b>{{ n }}</b> ({{ syms|length }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}</div>{% endif %}
+{% endblock %}

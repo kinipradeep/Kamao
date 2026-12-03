@@ -61,7 +61,9 @@ def threshold() -> float:
     so a profitable top bucket can't hide a losing low-probability bucket."""
     init_db()
     with Session() as s:
-        rows = s.execute(select(TradeIdea.p_up, TradeIdea.r_multiple).where(TradeIdea.r_multiple.is_not(None))).all()
+        rows = [(p, r) for p, r, arms in s.execute(select(TradeIdea.p_up, TradeIdea.r_multiple, TradeIdea.arms)
+                                                    .where(TradeIdea.r_multiple.is_not(None)))
+                if any(str(a).startswith("quant") for a in (arms or ["quant"]))]   # scanner ideas learn via arms
     if len(rows) < MIN_FOR_THRESHOLD:
         return DEFAULT_THRESHOLD
     df = pd.DataFrame(rows, columns=["p", "r"])

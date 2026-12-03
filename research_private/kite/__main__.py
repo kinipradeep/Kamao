@@ -8,7 +8,8 @@
   python -m research_private.kite stream            # live prices + alerts for watchlist + holdings
   python -m research_private.kite daily             # instruments + history + snapshot (scheduler job)
   python -m research_private.kite serve             # private app (127.0.0.1:8765 locally; https://PRIVATE_DOMAIN in prod)
-  python -m research_private.kite schedule          # stream in market hours + 16:15 sync (if logged in)
+  python -m research_private.kite schedule          # stream in market hours + 16:15 sync + 16:45 scan
+  python -m research_private.kite recommend [--no-llm] [--no-sync]   # market scan -> short/long-term picks
   python -m research_private.kite logout
 Root / break-glass (run on the server; see deploy/breakglass.sh):
   python -m research_private.kite breakglass on [--minutes 60] | off | status
@@ -109,6 +110,14 @@ def schedule():
     sch.add_job(sentiment_job, "cron", minute=20, hour="7-22")
     sch.add_job(exits_job, "cron", day_of_week="mon-fri", hour=9, minute=20)
     sch.add_job(research_job, "cron", day_of_week="mon-fri", hour=19, minute=30)
+
+    def recommend_job():
+        from ..recommend import run as recommend
+        out = recommend(use_llm=True, sync=auth.status()["logged_in"])
+        logging.info("recommend: scanned %s, %s candidates; short %s; long %s", out["scanned"], out["candidates"],
+                     out["short"], out["long"])
+
+    sch.add_job(recommend_job, "cron", day_of_week="mon-fri", hour=16, minute=45)
     logging.info("private scheduler started")
     sch.start()
 
@@ -173,6 +182,9 @@ def main(argv=None):
     p.add_argument("--reason", default="")
     p = sub.add_parser("audit")
     p.add_argument("--limit", type=int, default=30)
+    p = sub.add_parser("recommend")
+    p.add_argument("--no-llm", action="store_true")
+    p.add_argument("--no-sync", action="store_true", help="use stored candles only")
     p = sub.add_parser("research")
     p.add_argument("--no-llm", action="store_true")
     p = sub.add_parser("sync-history")
@@ -218,6 +230,12 @@ def main(argv=None):
         from .server import app
         uvicorn.run(app, host=settings.PRIVATE_HOST, port=settings.PRIVATE_PORT, proxy_headers=False,
                     server_header=False)          # X-Forwarded-For is handled (and checked) by the app
+    elif a.cmd == "recommend":
+        from ..recommend import run as recommend
+        out = recommend(use_llm=not a.no_llm, sync=not a.no_sync)
+        print(f"Scanned {out['scanned']} stocks, {out['candidates']} candidates.\n"
+              f"Short term: {', '.join(out['short']) or 'none'}\nLong term:  {', '.join(out['long']) or 'none'}\n"
+              "Details: Recommendations page in the private app.")
     elif a.cmd == "schedule":
         schedule()
     elif a.cmd == "logout":
