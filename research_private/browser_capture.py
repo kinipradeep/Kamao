@@ -14,7 +14,9 @@ File schema:
      "promoter_holding": 71.8, "pledged_pct": 0, "sales_growth_3y": 11.2, "profit_growth_3y": 9.8,
      "notes": "Q2 results: revenue +5% YoY ..."}
   ],
-  "screens": [{"name": "My quality screen", "source": "screener", "symbols": ["TCS", "INFY"]}],
+  "screens": [{"name": "My quality screen", "source": "screener", "symbols": ["TCS", "INFY"]},
+              {"name": "Streak RSI breakout", "source": "streak", "symbols": ["POLYCAB"]},
+              {"name": "Chartink 20D high", "source": "chartink", "symbols": ["KPITTECH"]}],
   "tomorrow": ["Results: INFY, HCLTECH", "Board meeting: ..."]
 }
 """

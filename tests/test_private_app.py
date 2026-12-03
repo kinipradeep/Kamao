@@ -622,3 +622,36 @@ def test_recommendations_page_run_and_paste(people, fake, monkeypatch):
                                                   "token": _tok(admin, "/recommendations")})
     assert "Added 2 symbols" in r.text
     assert admin.post("/recommendations/run", data={}).status_code == 400            # CSRF
+
+
+# ------------------------------------------------------------------ Chartink alert webhook
+def test_chartink_webhook(people, monkeypatch):
+    from research_private import chartink, recommend
+    from research_private.kite import server
+    server._tries.clear()
+    secret = "c" * 48
+    c = TestClient(server.app, client=("203.0.113.77", 443))          # Chartink's servers, not on any allowlist
+    payload = {"stocks": "SEPOWER,ASTEC,500180,<script>", "trigger_prices": "3.75,541.8,1,2", "triggered_at": "2:34 pm",
+               "scan_name": "Short term breakouts!", "scan_url": "short-term-breakouts", "alert_name": "Alert for STB"}
+    monkeypatch.setattr(ksettings, "CHARTINK_WEBHOOK_SECRET", "")
+    assert c.post(f"/hooks/chartink/{secret}", json=payload).status_code == 404       # not configured
+    monkeypatch.setattr(ksettings, "CHARTINK_WEBHOOK_SECRET", secret)
+    assert c.post("/hooks/chartink/wrong-secret", json=payload).status_code == 404
+    import ipaddress
+    monkeypatch.setattr(server, "NETS", [ipaddress.ip_network("198.51.100.0/24")])   # allowlist on: hook still open
+    r = c.post(f"/hooks/chartink/{secret}", json=payload)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stocks": 2}            # digits / junk dropped
+    form = "stocks=KPITTECH&trigger_prices=1500.5&triggered_at=3%3A05+pm&scan_name=Short+term+breakouts%21"
+    r = c.post(f"/hooks/chartink/{secret}", content=form.encode(),
+               headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.json()["stocks"] == 1
+    assert c.post(f"/hooks/chartink/{secret}", content=b"x" * 70_000).status_code == 413
+    lists = recommend.lists_map()
+    assert lists["CK Short term breakouts"] >= {"SEPOWER", "ASTEC", "KPITTECH"}
+    hits = chartink.today_hits()
+    assert hits[0]["symbol"] == "KPITTECH" and hits[0]["price"] == 1500.5 and hits[-1]["at"] == "2:34 pm"
+    monkeypatch.setattr(server, "NETS", [])
+    admin, _ = _admin_client(server.app)
+    monkeypatch.setattr(ksettings, "PRIVATE_PUBLIC_URL", "https://app.trade.digitrust.asia")
+    page = admin.get("/recommendations").text
+    assert f"https://app.trade.digitrust.asia/hooks/chartink/{secret}" in page and "Chartink alerts today" in page
