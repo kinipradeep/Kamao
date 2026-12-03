@@ -655,3 +655,31 @@ def test_chartink_webhook(people, monkeypatch):
     monkeypatch.setattr(ksettings, "PRIVATE_PUBLIC_URL", "https://app.trade.digitrust.asia")
     page = admin.get("/recommendations").text
     assert f"https://app.trade.digitrust.asia/hooks/chartink/{secret}" in page and "Chartink alerts today" in page
+
+
+def test_root_set_admin_username_and_password(people, capsys, monkeypatch):
+    import io
+    from research_private.kite import __main__ as kmain
+    with Session() as s:
+        before = s.query(PrivateUser).filter_by(role="admin").one()
+        epoch, mfa = before.session_epoch or 0, before.mfa_enabled
+    monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
+    with pytest.raises(SystemExit) as e:
+        kmain.main(["set-admin", "kini"])
+    assert e.value.code == 1 and "12-72" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO("spouse-password\n"))
+    with pytest.raises(SystemExit):
+        kmain.main(["set-admin", "spouse"])                               # someone else's username
+    assert "belongs to someone else" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO("kini's own new pw 42\n"))
+    kmain.main(["set-admin", "Kini"])
+    assert "updated" in capsys.readouterr().out
+    with Session() as s:
+        after = s.query(PrivateUser).filter_by(role="admin").one()
+        assert after.username == "kini" and after.session_epoch == epoch + 1 and after.mfa_enabled == mfa
+        assert not after.must_change_password
+    assert accounts.verify_password("kini", "kini's own new pw 42")
+    with Session() as s:                                                  # restore the fixture password
+        u = s.query(PrivateUser).filter_by(username="kini").one()
+        u.password_hash = accounts._hash("admin-password-1")
+        s.commit()

@@ -172,6 +172,8 @@ def main(argv=None):
     p = sub.add_parser("create-admin")
     p.add_argument("username")
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
+    p = sub.add_parser("set-admin", help="set the admin's username + password (root; password on stdin)")
+    p.add_argument("username")
     p = sub.add_parser("breakglass")
     p.add_argument("action", choices=["on", "off", "status"])
     p.add_argument("--minutes", type=int, default=60)
@@ -191,6 +193,16 @@ def main(argv=None):
     p.add_argument("symbols", nargs="*")
     p.add_argument("--interval", default="day", choices=list(sync.MAX_DAYS))
     a = ap.parse_args(argv)
+    if a.cmd == "set-admin":
+        from ..accounts import NotAllowed, set_admin
+        pw = sys.stdin.readline().rstrip("\n")
+        try:
+            created = set_admin(a.username, pw)
+        except NotAllowed as e:
+            print(f"Refused: {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Private app admin '{a.username.lower()}' {'created' if created else 'updated'}; other sessions signed out.")
+        return
     if a.cmd == "create-admin":
         import getpass
         from ..accounts import create_user

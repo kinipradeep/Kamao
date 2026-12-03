@@ -343,6 +343,33 @@ def deactivate_breakglass() -> bool:
         return True
 
 
+def set_admin(username: str, password: str) -> bool:
+    """Root on the server sets the private-app admin's own username and password (kamao-admin setup).
+    Creates the admin if there is none, else updates the one admin (renaming it if asked). The password
+    is the owner's own choice, so no forced change; the authenticator is kept (or set up at first sign-in);
+    every other session is signed out. Returns True if the admin was created."""
+    init_db()
+    username = username.strip().lower()
+    if not username or username == BREAKGLASS_USER:
+        raise NotAllowed("Choose a different username")
+    with Session() as s:
+        admin = s.scalar(select(PrivateUser).where(PrivateUser.role == "admin"))
+        if admin is None:
+            pass
+        else:
+            other = s.scalar(select(PrivateUser).where(PrivateUser.username == username, PrivateUser.id != admin.id))
+            if other:
+                raise NotAllowed(f"Username {username} belongs to someone else")
+            admin.username, admin.password_hash = username, _hash(password)
+            admin.must_change_password, admin.active = False, True
+            admin.session_epoch = (admin.session_epoch or 0) + 1
+            audit(s, None, "admin_password_set", admin.id, username)
+            s.commit()
+            return False
+    create_user(username, password, "admin", display_name=username, must_change=False)
+    return True
+
+
 def find_user(username: str) -> PrivateUser | None:
     init_db()
     with Session() as s:

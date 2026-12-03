@@ -91,6 +91,8 @@ def main(argv=None):
     p = sub.add_parser("create-admin"); p.add_argument("email"); p.add_argument("--name", default="")
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin (installer)")
     p = sub.add_parser("make-admin"); p.add_argument("email")
+    p = sub.add_parser("set-admin", help="create or update an admin with a password read from stdin (root)")
+    p.add_argument("email"); p.add_argument("--name", default="")
     p = sub.add_parser("invite"); p.add_argument("email"); p.add_argument("--admin", action="store_true")
     p.add_argument("--name", default=""); p.add_argument("--days", type=int, default=0)
     sub.add_parser("users")
@@ -128,6 +130,31 @@ def main(argv=None):
                 u.session_epoch = (u.session_epoch or 0) + 1   # must sign in again (and enrol MFA)
                 s.commit()
                 print("ok: next sign-in requires two-step verification setup")
+        case "set-admin":
+            from . import invites
+            email = a.email.strip().lower()
+            pw = sys.stdin.readline().rstrip("\n")
+            if not invites.EMAIL.match(email):
+                sys.exit("set-admin: give a valid email")
+            if (err := sec.password_problem(pw)):
+                sys.exit(f"set-admin: {err}")
+            with Session() as s:
+                u = s.query(User).filter_by(email=email).one_or_none()
+                created = u is None
+                if created:
+                    u = User(email=email, name=a.name.strip()[:120] or None, password_hash=sec.hash_password(pw),
+                             is_admin=True)
+                    s.add(u)
+                    s.flush()
+                    s.add(Consent(user_id=u.id, purpose="account", notice_version=settings.NOTICE_VERSION, granted=True))
+                    s.add(Consent(user_id=u.id, purpose="email_alerts", notice_version=settings.NOTICE_VERSION, granted=False))
+                else:
+                    u.password_hash, u.is_admin = sec.hash_password(pw), True
+                    u.must_change_password, u.disabled = False, False
+                    u.session_epoch = (u.session_epoch or 0) + 1
+                invites.audit(s, "server", "admin_password_set", email, "created" if created else "updated")
+                s.commit()
+            print(f"Site admin {email} {'created' if created else 'updated'}; other sessions signed out.")
         case "invite":
             from . import invites
             try:
