@@ -51,6 +51,7 @@ tpl.env.globals["relations"] = accounts.FAMILY_RELATIONS
 NETS = [ipaddress.ip_network(n) for n in settings.PRIVATE_ALLOWED_NETS]          # empty = anywhere
 PROXIES = [ipaddress.ip_network(n) for n in settings.PRIVATE_TRUSTED_PROXIES]
 OPEN_PATHS = {"/kite/postback", "/healthz"}      # postback: Zerodha's servers (checksum-verified); healthz: no data
+OPEN_PREFIXES = ("/hooks/chartink/",)            # Chartink's servers; the secret in the path is the credential
 _LOGIN_STATES: dict[str, tuple[float, int, int | None]] = {}    # state -> (time, user_id, account_id)
 STATE_TTL_S = 600
 _tries: dict[str, list[float]] = defaultdict(list)
@@ -81,7 +82,8 @@ def _allowed(ip: str) -> bool:
 
 @app.middleware("http")
 async def allowed_sources_only(request: Request, call_next):
-    if request.url.path not in OPEN_PATHS and not _allowed(client_ip(request)):
+    path = request.url.path
+    if path not in OPEN_PATHS and not path.startswith(OPEN_PREFIXES) and not _allowed(client_ip(request)):
         return HTMLResponse("Forbidden", status_code=403)
     resp = await call_next(request)
     resp.headers.update({"X-Frame-Options": "DENY", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
@@ -384,6 +386,26 @@ async def kite_postback(request: Request):
     return JSONResponse({"ok": True})
 
 
+@app.post("/hooks/chartink/{key}")
+async def chartink_hook(request: Request, key: str):
+    """Chartink alert webhook. Wrong or unset secret -> 404 (nothing to discover)."""
+    throttle(f"chartink:{client_ip(request)}", limit=300, window=600)
+    want = settings.CHARTINK_WEBHOOK_SECRET
+    if not want or not secrets.compare_digest(key.encode(), want.encode()):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    body = await request.body()
+    if len(body) > 64 * 1024:
+        return JSONResponse({"ok": False}, status_code=413)
+    try:
+        data = json.loads(body)
+    except ValueError:
+        from urllib.parse import parse_qs
+        data = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
+    from .. import chartink
+    n = await run_in_threadpool(chartink.record, data)
+    return JSONResponse({"ok": True, "stocks": n})
+
+
 @app.get("/healthz", response_class=PlainTextResponse)
 def healthz():
     return "ok"
@@ -521,9 +543,14 @@ def recommendations(request: Request, tab: str = "short", hide_avoid: int = 0, u
     rows = lists[tab]
     if hide_avoid:
         rows = [r for r in rows if not any(v.get("verdict") == "avoid" for v in (r.llm or {}).values())]
+    from .. import chartink
+    hook = ""
+    if u.role == "admin" and settings.CHARTINK_WEBHOOK_SECRET:
+        base = settings.PRIVATE_PUBLIC_URL or f"http://127.0.0.1:{settings.PRIVATE_PORT}"
+        hook = f"{base}/hooks/chartink/{settings.CHARTINK_WEBHOOK_SECRET}"
     return render(request, "p_reco.html", u, day=day, rows=rows, tab=tab, hide_avoid=hide_avoid,
                   counts={k: len(v) for k, v in lists.items()}, scan=_SCAN, screens=recommend.lists_map(),
-                  research=True)
+                  research=True, chartink_hook=hook, chartink_hits=chartink.today_hits()[:50])
 
 
 @app.post("/recommendations/run")

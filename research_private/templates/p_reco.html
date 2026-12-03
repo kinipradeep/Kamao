@@ -28,6 +28,12 @@
 </div>
 {% else %}<div class="card"><p>No {{ 'short' if tab == 'short' else 'long' }}-term picks yet.{% if me.role == 'admin' %} Log in to Zerodha (home page), then press <b>Run the scan now</b>.{% endif %}</p></div>{% endfor %}
 
+{% if chartink_hits %}<div class="card"><h3>Chartink alerts today</h3><table><tr><th>Stock</th><th>Scan</th><th>Price</th><th>Time</th></tr>
+{% for h in chartink_hits %}<tr><td>{{ h.symbol }}</td><td>{{ h.scan }}</td><td>{{ h.price if h.price is not none else '' }}</td><td>{{ h.at }}</td></tr>{% endfor %}</table>
+<p class="muted">These stocks join the next scan and get the full analysis.{% if me.role == 'admin' %} Press <b>Run the scan now</b> to analyse them straight away.{% endif %}</p></div>{% endif %}
+{% if me.role == 'admin' %}<div class="card"><h3>Chartink alerts → Kamao (webhook)</h3>
+{% if chartink_hook %}<p class="muted">On Chartink (Premium), open a saved scan → <b>Create alert</b> (or Modify alert) → paste this into <b>Webhook url</b> → Save. Each time the alert fires, the stocks arrive here and join the scan. Treat this address like a password: anyone with it can add stocks to your lists (nothing else).</p>
+<p><code style="word-break:break-all">{{ chartink_hook }}</code></p>{% else %}<p class="muted">Run <code>kamao-update</code> on the server to create the webhook address.</p>{% endif %}</div>{% endif %}
 {% if me.role == 'admin' %}<div class="card"><h3>Add a Chartink or Screener list</h3>
 <p class="muted">Paste the stocks from a Chartink scan or a Screener screen (symbols separated by commas or new lines, or the CSV export). They join the next scan for 7 days and get the same analysis. The daily browser capture adds your saved screens automatically.</p>
 <form method="post" action="/recommendations/list"><input type="hidden" name="token" value="{{ csrf }}">
