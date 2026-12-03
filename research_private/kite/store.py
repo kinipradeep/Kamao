@@ -173,6 +173,33 @@ class TradeIdea(Base):
     __table_args__ = (UniqueConstraint("made_on", "symbol"),)
 
 
+class Recommendation(Base):
+    """One row per stock on the daily short-term / long-term lists (scanner + AI review)."""
+    __tablename__ = "recommendations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_on: Mapped[dt.date] = mapped_column(Date, index=True)
+    horizon: Mapped[str] = mapped_column(String(8))                  # short | long
+    rank: Mapped[int] = mapped_column(Integer)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    score: Mapped[float] = mapped_column(Float)
+    close: Mapped[float] = mapped_column(Float)
+    entry: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float] = mapped_column(Float)
+    rr: Mapped[float] = mapped_column(Float)
+    hold_days: Mapped[int] = mapped_column(Integer)
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    p_up: Mapped[float | None] = mapped_column(Float)                 # quant forecast for the horizon
+    exp_pct: Mapped[float | None] = mapped_column(Float)
+    setups: Mapped[list] = mapped_column(JSON, default=list)
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    flags: Mapped[list] = mapped_column(JSON, default=list)           # risks: results soon, governance, ...
+    facts: Mapped[dict] = mapped_column(JSON, default=dict)           # indicators shown on the page
+    llm: Mapped[dict] = mapped_column(JSON, default=dict)             # provider id -> verdict
+    idea_id: Mapped[int | None] = mapped_column(Integer)              # TradeIdea scored for learning
+    __table_args__ = (UniqueConstraint("run_on", "horizon", "symbol"),)
+
+
 class ArmState(Base):
     """Learned weight per strategy variant (multiplicative weights on realised R-multiples)."""
     __tablename__ = "arm_state"

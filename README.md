@@ -138,6 +138,18 @@ A separate service with its own database, served by Caddy on port 443 at its own
 
 **Adding a family member:** Family & limits → Add a family sub-admin (username, relation, a temporary password you tell them). On their first sign-in they set up an authenticator, then must replace the temporary password. Then Link a Zerodha account (their own Kite app's API key/secret, with the family declaration), set their limits and switch trading on. Each day they press Connect Zerodha and log in to Zerodha themselves.
 
+**Recommendations (market scanner + AI).** Open **Recommendations** in the private app. Every weekday at 16:45 IST (or **Run the scan now**):
+1. **Scan:** the most liquid NSE stocks (top `SCAN_UNIVERSE_SIZE` by traded value from Kite quotes), daily candles from Kite, Chartink-style setups:
+   - short term: 20-day breakout on volume, pullback to the 20 EMA, near the 52-week high, short-term oversold in an uptrend, NR7 squeeze, bullish reversal candle;
+   - long term: stage-2 trend template, relative-strength leader, quality business in an uptrend.
+   Your **Chartink / Screener lists** are added too, either pasted on the page or from the daily browser capture.
+2. **Evidence:** forecast engine (P(up) and expected move), relative strength vs NIFTY, volume, fundamentals (Graham / Piotroski / Buffett from a Screener export, or the capture's ratios), news sentiment, results or board meetings within 5 days, governance filings.
+3. **Plan:** short term: stop under the 10-day low or 1.5 ATR (max 8%), target 2R, up to 10 days. Long term: stop under the 150-day average or 3 ATR (max 20%), target 3R or the 52-week high, up to about 6 months. Quantity is sized to your risk per trade.
+4. **AI review:** your models (Anthropic / Gemini / OpenAI) each give take / watch / avoid, a conviction score, the thesis, the risks and a check of the plan. Their probabilities are scored live like every forecast.
+5. **Learning:** every pick becomes a scored trade idea, taken or not. Each setup gains or loses weight from real R-multiples, and the AI writes post-mortems.
+
+**Trade this plan** opens the order ticket with entry, stop and target filled in; you confirm. Settings: `SCAN_*` and `RECO_*` in kamao.env. Command line: `python -m research_private.kite recommend [--no-llm] [--no-sync]`. We don't log in to Chartink or Screener from the server: their scans run here on Zerodha data, and your own lists come in through the page or the browser capture.
+
 **Every trading morning:** each person opens the app and taps "Log in to Zerodha" (manual login, required by the exchange; the session ends at 06:00 IST).
 
 **Trading flow:** Ticket → **Preview** (risk checks, Zerodha margin calculation, no order sent) → **Confirm** within 90 seconds → order placed, plus a stop-loss (a GTT for delivery, an SL order for intraday). Every attempt goes in the order log. Risk checks:

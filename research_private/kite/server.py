@@ -10,6 +10,7 @@ Kite redirect URL: https://PRIVATE_DOMAIN/kite/callback   Postback URL: https://
 from __future__ import annotations
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import time
@@ -492,6 +493,59 @@ def research(request: Request, u: PrivateUser = Depends(me)):
                   scoreboard=scoreboard().round(4).to_dict("records"),
                   sent_low=sent.head(10).to_dict("records") if not sent.empty else [],
                   sent_high=sent.tail(10).iloc[::-1].to_dict("records") if not sent.empty else [])
+
+
+_SCAN: dict = {"running": False, "started": None, "finished": None, "summary": None, "error": None}
+_SCAN_LOCK = __import__("threading").Lock()
+
+
+def _run_scan():
+    from .. import recommend
+    try:
+        _SCAN["summary"], _SCAN["error"] = recommend.run(use_llm=True, sync=True), None
+    except Exception as e:                                   # shown on the page; details in the logs
+        logging.getLogger("recommend").exception("scan failed")
+        _SCAN["error"] = f"{type(e).__name__}: {e}"[:300]
+    finally:
+        _SCAN["running"], _SCAN["finished"] = False, time.time()
+
+
+@app.get("/recommendations", response_class=HTMLResponse)
+def recommendations(request: Request, tab: str = "short", hide_avoid: int = 0, u: PrivateUser = Depends(me)):
+    """Short-term and long-term lists from the market scanner + AI review."""
+    if not can_see_research(u):
+        raise HTTPException(403, "Recommendations use the admin's research; ask the admin to enable sharing")
+    from .. import recommend
+    tab = tab if tab in ("short", "long") else "short"
+    day, lists = recommend.latest()
+    rows = lists[tab]
+    if hide_avoid:
+        rows = [r for r in rows if not any(v.get("verdict") == "avoid" for v in (r.llm or {}).values())]
+    return render(request, "p_reco.html", u, day=day, rows=rows, tab=tab, hide_avoid=hide_avoid,
+                  counts={k: len(v) for k, v in lists.items()}, scan=_SCAN, screens=recommend.lists_map(),
+                  research=True)
+
+
+@app.post("/recommendations/run")
+def recommendations_run(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    with _SCAN_LOCK:
+        if not _SCAN["running"]:
+            _SCAN.update(running=True, started=time.time(), error=None)
+            __import__("threading").Thread(target=_run_scan, daemon=True).start()
+    return RedirectResponse("/recommendations", 303)
+
+
+@app.post("/recommendations/list", response_class=HTMLResponse)
+def recommendations_list(request: Request, token: str = Form(""), name: str = Form(""), symbols: str = Form(""),
+                         u: PrivateUser = Depends(admin_only)):
+    """Paste a Chartink / Screener result (symbols or a CSV export): added to the next scan."""
+    check_csrf(request, token)
+    from .. import recommend
+    n = recommend.add_list(name, symbols)
+    return render(request, "p_msg.html", u, msg=(f"Added {n} symbols to the list '{name or 'pasted list'}'. "
+                                                 "They're included in the next scan for 7 days." if n else
+                                                 "No NSE symbols found in what you pasted."))
 
 
 @app.get("/review", response_class=HTMLResponse)
