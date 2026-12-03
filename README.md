@@ -26,7 +26,7 @@ tests/test_e2e.py        agents -> DB -> site, signup, CSRF, DPDP flows, advice-
 1. Linode Cloud Manager → **StackScripts → Create StackScript**. Paste `deploy/linode-stackscript.sh` and choose the **Ubuntu 24.04 LTS** image. Save.
 2. Open the StackScript → **Deploy New Linode**. Fill the form:
    - email (required);
-   - optional: domain, SSH public key, Tailscale key, Kite and AI keys.
+   - optional: domain, private-app hostname, SSH public key, Kite and AI keys.
 
    Pick a plan with **4 GB RAM or more** in the **Mumbai** region (low latency to the exchanges), then click **Create Linode**.
 3. About 10 minutes later: `ssh root@<ip>` (or `kamao@<ip>` if you gave a key), then `cat /root/kamao-credentials.txt`. You get the site URL, the private-app login, and the IP to whitelist on Kite. Watch progress with `tail -f /var/log/kamao-install.log`.
@@ -40,8 +40,8 @@ sudo bash install.sh                      # then edit /opt/kamao/kamao.env and r
 **What the installer does:**
 - system updates, automatic security updates, fail2ban, 2 GB swap, IST timezone;
 - SSH key-only login with root disabled (when you give a key);
-- a firewall allowing 22, 80 and 443 only;
-- Docker, and optionally Tailscale;
+- a firewall allowing 22, 80 and 443 only (everything works with **443 alone**: certificates are issued over 443, and the private app is served there too);
+- Docker;
 - generates every secret (session keys, MFA and Kite encryption keys, database passwords), keeps them on re-runs, and writes `.env` (public) and `.env.private` (Kite and research) with `600` permissions;
 - builds and starts all services, with HTTPS via Let's Encrypt (`<ip>.sslip.io` works with no domain);
 - creates the read-only research DB role and your private-app admin (password in `/root/kamao-credentials.txt`);
@@ -53,7 +53,8 @@ sudo bash install.sh                      # then edit /opt/kamao/kamao.env and r
 **After the install:**
 - Both admin passwords in `/root/kamao-credentials.txt` are one-time: each app makes you choose your own after setting up the authenticator, so delete the file afterwards (`sudo shred -u /root/kamao-credentials.txt`). The file is root-only and never printed to the install log.
 - The installer creates the site admin (your email, or `KAMAO_ADMIN_EMAIL`) with a generated password, saved in `/root/kamao-credentials.txt`. Sign in at `/login`: the first sign-in asks you to set up the authenticator. To add an admin later: `docker compose exec web python -m invplat.cli create-admin you@example.com` (new account) or `make-admin` (someone who already signed up).
-- On developers.kite.trade: whitelist the server IPv4 as your static IP, and set every app's redirect URL to `http://127.0.0.1:8765/kite/callback`.
+- DNS: an A record for `DOMAIN` (e.g. `trade.digitrust.asia`) and one for the private app, `PRIVATE_DOMAIN` (default `app.<DOMAIN>`, e.g. `app.trade.digitrust.asia`), both pointing at the server.
+- On developers.kite.trade: whitelist the server IPv4 as your static IP, and on every app set the redirect URL to `https://<PRIVATE_DOMAIN>/kite/callback` and the postback URL to `https://<PRIVATE_DOMAIN>/kite/postback`.
 - Optional off-site backups: configure an `rclone` remote named `kamao-backup` (e.g. Linode Object Storage). The backup script copies to it automatically.
 - Optional daily browser capture: `rclone sync gdrive:Kamao/browser-captures /var/lib/docker/volumes/kamao_privatedata/_data/browser_captures` in root's crontab at 19:15.
 
@@ -107,12 +108,12 @@ uvicorn invplat.web.app:app --reload     # SQLite in data/dev.db
 ```
 
 ## Private app: trading, forecasts, sentiment (you + close family only)
-A separate service with its own database. It listens only on the VM's localhost and your Tailscale network, and the public site can't reach it (a test enforces this).
+A separate service with its own database, served by Caddy on port 443 at its own hostname (`PRIVATE_DOMAIN`, default `app.<DOMAIN>`), so it never shares an origin or cookies with the public site. Its container port is never published, and the public site's code can't import it (a test enforces this). Every page needs a password and an authenticator code; `PRIVATE_ALLOWED_NETS` in kamao.env can additionally restrict it to your own networks.
 
 **Who can use it.** You (admin), plus sub-admins who must be **immediate family**: spouse, dependent children, dependent parents. Everyone's orders leave from the VM's single static IP, and Zerodha/NSE only allow sharing that IP within immediate family. Everyone signs in with a password and an authenticator code. Each person trades **only their own** Zerodha account.
 
 **One-time setup**
-1. Subscribe to the **paid** Kite Connect plan (₹500/month per app). Create one app for yourself and one per family member, all under your developer profile. Set every app's redirect URL to `http://127.0.0.1:8765/kite/callback`.
+1. Subscribe to the **paid** Kite Connect plan (₹500/month per app). Create one app for yourself and one per family member, all under your developer profile. On every app set the redirect URL to `https://<PRIVATE_DOMAIN>/kite/callback` and the postback URL to `https://<PRIVATE_DOMAIN>/kite/postback` (the admin page shows both).
 2. Whitelist the VM's static IP on the Kite developer console. Order placement only works from it.
 3. `cp .env.private.example .env.private` and fill it in (keys, `PRIVATE_SECRET_KEY`, AI model keys).
 4. `docker compose exec -T db psql -U invplat invplat < ops/readonly_role.sql` (the research service gets read-only access to news and filings).
@@ -120,7 +121,7 @@ A separate service with its own database. It listens only on the VM's localhost 
 6. `docker compose exec research python -m research_private.kite create-admin kini`, then sign in and scan the QR code.
 7. In **Family & limits**: add each family member, link their Kite app (with the family declaration), set limits, and switch trading on. Set `KITE_ALLOW_ORDERS=1` when you're ready.
 
-**Reaching it:** `ssh -L 8765:127.0.0.1:8765 you@vm` and open http://127.0.0.1:8765. For family on their own devices, install Tailscale on the VM and their phones or laptops. Kite only accepts `https://` redirect URLs (or `http://127.0.0.1`), so with a Tailscale auth key the installer serves the private app at `https://kamao.<tailnet>.ts.net:8443` (`tailscale serve`; turn on MagicDNS and HTTPS Certificates in the Tailscale admin console first). Register `https://kamao.<tailnet>.ts.net:8443/kite/callback` on the Kite app of anyone who signs in from a phone; the admin page shows the exact URLs.
+**Reaching it:** open `https://<PRIVATE_DOMAIN>` from any browser or phone. After you log in to Zerodha, Kite sends you back to `/kite/callback`, which only completes for the signed-in person who started that login (a one-time state value). Zerodha pushes order fills, cancellations and rejections to `/kite/postback`. Each update is accepted only if its SHA-256 checksum matches the API secret of that Zerodha user's linked app, and it then appears under **Orders**. Locally (`python -m research_private.kite serve`) it runs on http://127.0.0.1:8765.
 
 **Adding a family member:** Family & limits → Add a family sub-admin (username, relation, a temporary password you tell them). On their first sign-in they set up an authenticator, then must replace the temporary password. Then Link a Zerodha account (their own Kite app's API key/secret, with the family declaration), set their limits and switch trading on. Each day they press Connect Zerodha and log in to Zerodha themselves.
 

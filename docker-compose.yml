@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: invplat
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes: [pgdata:/var/lib/postgresql/data]
-    ports: ["127.0.0.1:5432:5432"]   # localhost only: lets the private research service read news/filings
+    ports: ["127.0.0.1:5432:5432"]   # localhost only (host-side maintenance); containers use db:5432
     healthcheck: {test: ["CMD-SHELL", "pg_isready -U invplat"], interval: 10s, retries: 5}
 
   web:
@@ -34,32 +34,33 @@ services:
     volumes: [appdata:/data]
     depends_on: {db: {condition: service_healthy}}
 
-  # PRIVATE: Kite Connect research. Host networking so it binds to the VM's 127.0.0.1 only
-  # (reach it with an SSH tunnel). Has its own SQLite DB; the web service never sees it.
+  # PRIVATE: Kite Connect research + trading app. On the Docker network with no published port: only
+  # Caddy reaches it, and serves it at https://PRIVATE_DOMAIN (password + authenticator code to enter).
+  # Has its own SQLite DB; the public web service never sees it. Orders still leave from the VM's IPv4.
   research:
     build: .
     restart: unless-stopped
     command: python -m research_private.kite serve
-    network_mode: host
     env_file: .env.private
-    environment: {PRIVATE_DATA_DIR: /private}      # PRIVATE_HOST comes from .env.private (127.0.0.1, or 0.0.0.0 with Tailscale)
+    environment: {PRIVATE_DATA_DIR: /private, PRIVATE_HOST: 0.0.0.0}
     volumes: [privatedata:/private, ./inbox:/app/inbox]
+    depends_on: {db: {condition: service_healthy}}
 
   research-scheduler:
     build: .
     restart: unless-stopped
     command: python -m research_private.kite schedule
-    network_mode: host
     env_file: .env.private
     environment: {PRIVATE_DATA_DIR: /private}
     volumes: [privatedata:/private, ./inbox:/app/inbox]
+    depends_on: {db: {condition: service_healthy}}
 
   caddy:
     image: caddy:2
     restart: unless-stopped
     ports: ["80:80", "443:443"]
-    environment: {DOMAIN: "${DOMAIN}"}
+    environment: {DOMAIN: "${DOMAIN}", PRIVATE_DOMAIN: "${PRIVATE_DOMAIN:-app.localhost}"}
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data]
-    depends_on: [web]
+    depends_on: [web, research]
 
 volumes: {pgdata: {}, appdata: {}, caddydata: {}, privatedata: {}}

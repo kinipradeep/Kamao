@@ -1,13 +1,15 @@
 """Private app — the admin and close-family sub-admins only.
 
-Reach it over an SSH tunnel (ssh -L 8765:127.0.0.1:8765 you@vm) or, on your Tailscale network, at
-https://<vm>.ts.net:8443 (tailscale serve -> 127.0.0.1:8765); it refuses every other source IP. Everyone signs in with a password AND an authenticator code.
+Served on the internet at https://PRIVATE_DOMAIN (e.g. https://app.trade.digitrust.asia) by Caddy on port 443;
+the container itself is never published. Everyone signs in with a password AND an authenticator code, and
+PRIVATE_ALLOWED_NETS can optionally restrict which client networks may reach it.
 Each person trades only their own Zerodha account. Kite data shown here is each person's own.
-Kite redirect URL: http://127.0.0.1:8765/kite/callback (SSH tunnel) or https://<vm>.ts.net:8443/kite/callback
-(phones; Kite only accepts https or 127.0.0.1). The admin page shows both.
+Kite redirect URL: https://PRIVATE_DOMAIN/kite/callback   Postback URL: https://PRIVATE_DOMAIN/kite/postback
+(the admin page shows both).
 """
 from __future__ import annotations
 import ipaddress
+import json
 import os
 import secrets
 import time
@@ -17,13 +19,14 @@ from pathlib import Path
 from urllib.parse import quote
 import pandas as pd
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 from .. import accounts, browser_capture, trading
-from . import auth, settings, sync
-from .store import KiteAccount, OrderAudit, PrivateUser, Session, init_db
+from . import auth, postback, settings, sync
+from .store import KiteAccount, OrderAudit, OrderUpdate, PrivateUser, Session, init_db
 
 _TESTING = os.getenv("KAMAO_TESTING") == "1"
 SECRET = settings.PRIVATE_SECRET_KEY or (secrets.token_urlsafe(32) if _TESTING else "")
@@ -38,24 +41,46 @@ async def lifespan(_app):
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-app.add_middleware(SessionMiddleware, secret_key=SECRET or "unset-refuses-to-start", same_site="strict",
-                   https_only=False, max_age=12 * 3600, session_cookie="kamao_private")
+# SameSite=Lax: the browser must send the session cookie when Zerodha redirects back to /kite/callback
+# (a cross-site top-level GET). Every state-changing request is a POST with a CSRF token.
+app.add_middleware(SessionMiddleware, secret_key=SECRET or "unset-refuses-to-start", same_site="lax",
+                   https_only=settings.PRIVATE_COOKIE_SECURE, max_age=12 * 3600, session_cookie="kamao_private")
 tpl = Jinja2Templates(directory=Path(__file__).resolve().parents[1] / "templates")
 tpl.env.globals["relations"] = accounts.FAMILY_RELATIONS
-NETS = [ipaddress.ip_network(n) for n in settings.PRIVATE_ALLOWED_NETS]
+NETS = [ipaddress.ip_network(n) for n in settings.PRIVATE_ALLOWED_NETS]          # empty = anywhere
+PROXIES = [ipaddress.ip_network(n) for n in settings.PRIVATE_TRUSTED_PROXIES]
+OPEN_PATHS = {"/kite/postback", "/healthz"}      # postback: Zerodha's servers (checksum-verified); healthz: no data
 _LOGIN_STATES: dict[str, tuple[float, int, int | None]] = {}    # state -> (time, user_id, account_id)
 STATE_TTL_S = 600
 _tries: dict[str, list[float]] = defaultdict(list)
 
 
+def client_ip(request: Request) -> str:
+    """The real client address: Caddy's X-Forwarded-For when the request came through it, else the peer."""
+    peer = request.client.host if request.client else ""
+    try:
+        if any(ipaddress.ip_address(peer) in n for n in PROXIES):
+            last = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+            if last:
+                ipaddress.ip_address(last)
+                return last
+    except ValueError:
+        pass
+    return peer
+
+
+def _allowed(ip: str) -> bool:
+    if not NETS:
+        return True
+    try:
+        return any(ipaddress.ip_address(ip) in n for n in NETS)
+    except ValueError:
+        return ip == "testclient" and _TESTING
+
+
 @app.middleware("http")
 async def allowed_sources_only(request: Request, call_next):
-    host = request.client.host if request.client else ""
-    try:
-        ok = any(ipaddress.ip_address(host) in n for n in NETS)
-    except ValueError:
-        ok = host == "testclient" and _TESTING
-    if not ok:
+    if request.url.path not in OPEN_PATHS and not _allowed(client_ip(request)):
         return HTMLResponse("Forbidden", status_code=403)
     resp = await call_next(request)
     resp.headers.update({"X-Frame-Options": "DENY", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
@@ -174,6 +199,7 @@ def login_form(request: Request):
 @app.post("/login")
 def login(request: Request, username: str = Form(...), password: str = Form(...), token: str = Form("")):
     check_csrf(request, token)
+    throttle(f"login-ip:{client_ip(request)}", limit=20, window=900)     # internet-facing: per source too
     throttle(f"login:{username.lower()}")
     u = accounts.verify_password(username, password)
     if not u:
@@ -206,6 +232,7 @@ def mfa(request: Request, code: str = Form(""), token: str = Form("")):
     uid = _pending(request)
     if not uid:
         return RedirectResponse("/login", 303)
+    throttle(f"mfa-ip:{client_ip(request)}", limit=20, window=900)
     throttle(f"mfa:{uid}")
     if not (accounts.check_totp(uid, code) or accounts.use_recovery_code(uid, code)):
         return render(request, "p_mfa.html", error="That code didn't work")
@@ -340,6 +367,27 @@ def kite_logout(request: Request, token: str = Form(""), u: PrivateUser = Depend
     return RedirectResponse("/", 303)
 
 
+@app.post("/kite/postback")
+async def kite_postback(request: Request):
+    """Order updates from Zerodha. No session (Zerodha's servers call it); accepted only with a valid checksum."""
+    throttle(f"postback:{client_ip(request)}", limit=600, window=600)
+    body = await request.body()
+    if len(body) > postback.MAX_BYTES:
+        return JSONResponse({"ok": False}, status_code=413)
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return JSONResponse({"ok": False}, status_code=400)
+    if not await run_in_threadpool(postback.record, data):
+        return JSONResponse({"ok": False}, status_code=403)
+    return JSONResponse({"ok": True})
+
+
+@app.get("/healthz", response_class=PlainTextResponse)
+def healthz():
+    return "ok"
+
+
 @app.post("/sync")
 def do_sync(request: Request, token: str = Form(""), u: PrivateUser = Depends(me)):
     """Refresh this person's own holdings/positions; the admin's sync also updates market data."""
@@ -417,7 +465,15 @@ def orders(request: Request, u: PrivateUser = Depends(me)):
     with Session() as s:
         audit = s.scalars(select(OrderAudit).where(OrderAudit.user_id == u.id)
                           .order_by(OrderAudit.at.desc()).limit(100)).all()
-    return render(request, "p_orders.html", u, audit=audit)
+        acct = accounts.account_of(u.id)
+        if acct:
+            q = select(OrderUpdate).where(OrderUpdate.account_id == acct.id)
+        elif u.role == "admin":
+            q = select(OrderUpdate).where(OrderUpdate.account_id.is_(None))
+        else:
+            q = None
+        updates = s.scalars(q.order_by(OrderUpdate.received_at.desc()).limit(100)).all() if q is not None else []
+    return render(request, "p_orders.html", u, audit=audit, updates=updates)
 
 
 # ------------------------------------------------------------------ research
@@ -497,8 +553,7 @@ def admin_page(request: Request, u: PrivateUser = Depends(admin_only)):
         accts = {a.owner_id: a for a in s.scalars(select(KiteAccount))}
     return render(request, "p_admin.html", u, users=[x for x in accounts.users() if x.role != "breakglass"],
                   accts=accts, audit=accounts.recent_audit(30), bg_used=accounts.breakglass_events_since(7),
-                  phone_redirect=(settings.PRIVATE_PUBLIC_URL + "/kite/callback") if settings.PRIVATE_PUBLIC_URL else "",
-                  tunnel_redirect=f"http://127.0.0.1:{settings.PRIVATE_PORT}/kite/callback")
+                  base_url=settings.PRIVATE_PUBLIC_URL or f"http://127.0.0.1:{settings.PRIVATE_PORT}")
 
 
 @app.post("/admin/users")

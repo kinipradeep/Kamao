@@ -36,7 +36,7 @@ def test_render_generates_split_private_files(repo):
                    .replace("KITE_API_KEY=", "KITE_API_KEY=kk")
                    .replace("KITE_API_SECRET=", "KITE_API_SECRET=ss")
                    .replace("ANTHROPIC_API_KEY=", "ANTHROPIC_API_KEY=ak"))
-    out = render_env.render(repo, cfg, "203.0.113.10", False, {})
+    out = render_env.render(repo, cfg, "203.0.113.10", {})
     pub, priv = parse(repo / ".env"), parse(repo / ".env.private")
     for f in (repo / ".env", repo / ".env.private"):
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
@@ -47,25 +47,39 @@ def test_render_generates_split_private_files(repo):
     Fernet(pub["MFA_KEY"].encode())
     Fernet(priv["KITE_TOKEN_KEY"].encode())
     assert len(pub["SECRET_KEY"]) >= 32 and len(priv["PRIVATE_SECRET_KEY"]) >= 32
-    assert priv["PRIVATE_HOST"] == "127.0.0.1" and "100.64" not in priv["PRIVATE_ALLOWED_NETS"]
-    assert priv["DATABASE_URL"].startswith("postgresql+psycopg://kamao_ro:") and "@127.0.0.1:5432/" in priv["DATABASE_URL"]
+    assert priv["PRIVATE_HOST"] == "0.0.0.0" and priv["PRIVATE_ALLOWED_NETS"] == ""     # inside Docker, not published
+    assert pub["PRIVATE_DOMAIN"] == "app.203-0-113-10.sslip.io"                         # Caddy needs it
+    assert priv["PRIVATE_PUBLIC_URL"] == "https://app.203-0-113-10.sslip.io" and priv["PRIVATE_COOKIE_SECURE"] == "1"
+    assert priv["DATABASE_URL"].startswith("postgresql+psycopg://kamao_ro:") and "@db:5432/" in priv["DATABASE_URL"]
     assert priv["BENCHMARK"] == "NIFTY 50" and priv["KITE_ALLOW_ORDERS"] == "0"
     assert set(out["generated"]) == set(render_env.SECRETS) and out["ai"] == ["ANTHROPIC"]
 
 
 def test_rerun_keeps_secrets_but_applies_new_settings(repo):
-    render_env.render(repo, None, "198.51.100.7", False, {})
+    render_env.render(repo, None, "198.51.100.7", {})
     first = {**parse(repo / ".env"), **parse(repo / ".env.private")}
-    out = render_env.render(repo, None, "198.51.100.7", True, {"SITE_NAME": "Kamao Research", "SECRET_KEY": "x" * 40},
-                            "https://kamao.tail1234.ts.net:8443")
+    out = render_env.render(repo, None, "198.51.100.7", {"SITE_NAME": "Kamao Research", "SECRET_KEY": "x" * 40,
+                                                          "DOMAIN": "trade.digitrust.asia"})
     second = {**parse(repo / ".env"), **parse(repo / ".env.private")}
     for k in render_env.SECRETS:
         assert first[k] == second[k], k                                  # never rotated by a re-run
     assert out["generated"] == []
     assert second["SITE_NAME"] == "Kamao Research"
-    assert second["PRIVATE_HOST"] == "127.0.0.1"                         # behind tailscale serve, never 0.0.0.0
-    assert "100.64.0.0/10" in second["PRIVATE_ALLOWED_NETS"] and "fd7a:115c:a1e0::/48" in second["PRIVATE_ALLOWED_NETS"]
-    assert second["PRIVATE_PUBLIC_URL"] == "https://kamao.tail1234.ts.net:8443" and out["private_url"]
+    assert second["PRIVATE_DOMAIN"] == "app.trade.digitrust.asia"
+    assert out["private_url"] == "https://app.trade.digitrust.asia" == second["PRIVATE_PUBLIC_URL"]
+
+
+def test_old_localhost_allowlist_is_not_carried_over(repo):
+    """Earlier installs wrote a localhost/Tailscale-only allowlist; served on 443 that would lock everyone out."""
+    (repo / ".env.private").write_text("PRIVATE_ALLOWED_NETS=127.0.0.1/32,::1/128\nPRIVATE_SECRET_KEY=" + "p" * 40 + "\n")
+    render_env.render(repo, None, "198.51.100.7", {})
+    assert parse(repo / ".env.private")["PRIVATE_ALLOWED_NETS"] == ""
+    cfg = repo / "kamao.env"
+    cfg.write_text("PRIVATE_ALLOWED_NETS=203.0.113.0/24, 2001:db8::/32\nPRIVATE_DOMAIN=Kamao.Example.com\n")
+    render_env.render(repo, cfg, "198.51.100.7", {})
+    priv = parse(repo / ".env.private")
+    assert priv["PRIVATE_ALLOWED_NETS"] == "203.0.113.0/24, 2001:db8::/32"
+    assert priv["PRIVATE_PUBLIC_URL"] == "https://kamao.example.com"
 
 
 @pytest.mark.parametrize("bad, msg", [({"KITE_ALLOW_ORDERS": "2"}, "KITE_ALLOW_ORDERS"),
@@ -77,7 +91,7 @@ def test_rerun_keeps_secrets_but_applies_new_settings(repo):
                                       ({"SITE_NAME": "two\nlines"}, "single line")])
 def test_validation(repo, bad, msg):
     with pytest.raises(SystemExit, match=msg):
-        render_env.render(repo, None, "203.0.113.10", False, bad)
+        render_env.render(repo, None, "203.0.113.10", bad)
 
 
 def test_installer_dry_run(repo):
@@ -93,11 +107,11 @@ def test_installer_dry_run(repo):
 
 
 def test_site_admin_email_override_and_not_in_container_env(repo):
-    out = render_env.render(repo, None, "203.0.113.10", False,
+    out = render_env.render(repo, None, "203.0.113.10",
                             {"CONTACT_EMAIL": "grievance@kamao.in", "KAMAO_ADMIN_EMAIL": "Owner@Kamao.in"})
     assert out["site_admin_email"] == "owner@kamao.in"
     assert "KAMAO_ADMIN_EMAIL" not in parse(repo / ".env") and "KAMAO_ADMIN_EMAIL" not in parse(repo / ".env.private")
-    assert render_env.render(repo, None, "203.0.113.10", False, {})["site_admin_email"] == "grievance@kamao.in"
+    assert render_env.render(repo, None, "203.0.113.10", {})["site_admin_email"] == "grievance@kamao.in"
 
 
 def test_installer_creates_site_admin_before_private_admin():
@@ -109,7 +123,7 @@ def test_installer_creates_site_admin_before_private_admin():
 
 
 def test_generated_config_passes_production_checks(repo):
-    render_env.render(repo, None, "203.0.113.10", False, {})
+    render_env.render(repo, None, "203.0.113.10", {})
     env = {**os.environ, **parse(repo / ".env"), "DATA_DIR": str(repo / "data"),
            "DATABASE_URL": f"sqlite:///{repo / 'x.db'}"}
     code = "from invplat import settings; settings.check_production_config(); print('ok')"
@@ -160,20 +174,32 @@ def test_installer_keeps_passwords_out_of_logs_and_process_list():
 
 def test_backup_recipient_and_private_url_handling(repo):
     pub = "age1" + "q" * 58
-    out = render_env.render(repo, None, "203.0.113.10", False, {"KAMAO_BACKUP_AGE_RECIPIENT": pub},
-                            "https://kamao.tail1234.ts.net:8443")
+    out = render_env.render(repo, None, "203.0.113.10", {"KAMAO_BACKUP_AGE_RECIPIENT": pub})
     assert out["backup_encrypted"] is True
     pub_env, priv_env = parse(repo / ".env"), parse(repo / ".env.private")
     assert "KAMAO_BACKUP_AGE_RECIPIENT" not in pub_env and "KAMAO_BACKUP_AGE_RECIPIENT" not in priv_env
-    assert priv_env["PRIVATE_PUBLIC_URL"] == ""                          # no Tailscale -> no phone URL
-    with pytest.raises(SystemExit, match="PRIVATE_PUBLIC_URL"):
-        render_env.render(repo, None, "203.0.113.10", True, {}, "http://kamao.ts.net:8443")
+    assert priv_env["PRIVATE_PUBLIC_URL"] == "https://app.203-0-113-10.sslip.io"
+    for bad, msg in (({"PRIVATE_DOMAIN": "203-0-113-10.sslip.io"}, "must differ"),
+                     ({"PRIVATE_DOMAIN": "app.x;rm"}, "PRIVATE_DOMAIN"),
+                     ({"PRIVATE_ALLOWED_NETS": "home-wifi"}, "PRIVATE_ALLOWED_NETS")):
+        with pytest.raises(SystemExit, match=msg):
+            render_env.render(repo, None, "203.0.113.10", bad)
 
 
-def test_installer_tailscale_https_and_breakglass_wiring():
+def test_private_app_only_through_caddy_on_443():
     sh = (ROOT / "deploy/install.sh").read_text()
-    assert "tailscale serve --bg --https=8443 http://127.0.0.1:8765" in sh and "timeout 45 tailscale serve" in sh
-    assert "port 8765" not in sh.split("firewall()")[1].split("}")[0]          # private port never opened
+    assert "tailscale" not in sh.lower() and "8765" not in sh.split("firewall()")[1].split("}")[0]
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert "network_mode" not in compose                                     # on the Docker network
+    research = compose.split("  research:")[1].split("\n\n")[0]
+    assert "ports" not in research and "PRIVATE_HOST: 0.0.0.0" in research    # reachable only by Caddy
+    caddy = (ROOT / "Caddyfile").read_text()
+    assert "{$PRIVATE_DOMAIN} {" in caddy and "reverse_proxy research:8765" in caddy
+    assert '${PRIVATE_DOMAIN:-app.localhost}' in compose
+
+
+def test_installer_breakglass_wiring():
+    sh = (ROOT / "deploy/install.sh").read_text()
     assert "kamao-breakglass" in sh and " age" in sh.split("apt-get install -yq ca-certificates")[1].split("\n")[0]
     bg = (ROOT / "deploy/breakglass.sh").read_text()
     assert "EUID -eq 0" in bg and "logger -t kamao-breakglass" in bg

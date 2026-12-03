@@ -1,3 +1,7 @@
 {% extends "p_base.html" %}{% block body %}<div class="card"><h2>My order log</h2><table><tr><th>When</th><th>Action</th><th>Order</th><th>Result</th><th>Source</th></tr>
 {% for a in audit %}<tr><td>{{ a.at.strftime('%d %b %H:%M') }}</td><td>{{ a.action }}</td><td><code>{{ a.request }}</code></td><td><code>{{ a.result }}</code></td><td>{{ a.source or '' }}</td></tr>
-{% else %}<tr><td colspan="5" class="muted">No orders yet.</td></tr>{% endfor %}</table></div>{% endblock %}
+{% else %}<tr><td colspan="5" class="muted">No orders yet.</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Order updates from Zerodha</h2><p class="muted">Pushed by Zerodha to the postback URL as your orders fill, get cancelled or rejected.</p>
+<table><tr><th>Received</th><th>Order</th><th>Symbol</th><th>Side</th><th>Status</th><th>Filled</th><th>Avg price</th><th>Note</th></tr>
+{% for x in updates %}<tr><td>{{ x.received_at.strftime('%d %b %H:%M:%S') }}</td><td>{{ x.order_id }}</td><td>{{ x.tradingsymbol or '' }}</td><td>{{ x.transaction_type or '' }}</td><td>{{ x.status }}</td><td>{{ x.filled_quantity if x.filled_quantity is not none else '' }}/{{ x.quantity if x.quantity is not none else '' }}</td><td>{{ x.average_price or '' }}</td><td>{{ x.status_message or '' }}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">None yet. Set the postback URL on your Kite app (admin page shows it).</td></tr>{% endfor %}</table></div>{% endblock %}

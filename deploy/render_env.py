@@ -7,11 +7,12 @@ Precedence
 so re-running the installer never rotates secrets by accident (which would log everyone out and
 make encrypted Kite tokens / MFA secrets unreadable), but you can change settings and re-run.
 
-Usage: render_env.py --repo /opt/kamao [--config /opt/kamao/kamao.env] [--ip 1.2.3.4] [--tailscale]
+Usage: render_env.py --repo /opt/kamao [--config /opt/kamao/kamao.env] [--ip 1.2.3.4]
 """
 from __future__ import annotations
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -30,14 +31,18 @@ DEFAULTS = {
     "GEMINI_API_KEY": "", "GEMINI_MODEL": "", "OPENAI_API_KEY": "", "OPENAI_MODEL": "",
     "SENTIMENT_PROVIDER": "anthropic", "OVERLAY_PROVIDERS": "anthropic,gemini,openai",
     "SHOW_PRICES": "0", "SHOW_RESEARCH_VERDICTS": "0", "SHARE_RESEARCH_WITH_FAMILY": "0",
+    "PRIVATE_DOMAIN": "", "PRIVATE_ALLOWED_NETS": "",
 }
-PUBLIC = ["COMPOSE_PROJECT_NAME", "ENV", "DOMAIN", "SITE_NAME", "CONTACT_EMAIL", "POSTGRES_PASSWORD", "SECRET_KEY",
+# Only from kamao.env / the environment, never carried over from old generated files: earlier versions
+# wrote a localhost-only allowlist there, which would lock everyone out of the app now served on 443.
+NOT_FROM_EXISTING = {"PRIVATE_ALLOWED_NETS", "PRIVATE_DOMAIN"}   # PRIVATE_DOMAIN follows DOMAIN unless set
+PUBLIC = ["COMPOSE_PROJECT_NAME", "ENV", "DOMAIN", "PRIVATE_DOMAIN", "SITE_NAME", "CONTACT_EMAIL", "POSTGRES_PASSWORD", "SECRET_KEY",
           "MFA_KEY", "COOKIE_SECURE", "ANTHROPIC_API_KEY", "DIGEST_MODEL", "SHOW_PRICES", "SHOW_RESEARCH_VERDICTS"]
 PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDERS", "KITE_WATCHLIST", "BENCHMARK",
            "PRIVATE_SECRET_KEY", "PRIVATE_HOST", "PRIVATE_ALLOWED_NETS", "SHARE_RESEARCH_WITH_FAMILY",
            "DATABASE_URL", "READONLY_DB_PASSWORD", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "GEMINI_API_KEY",
            "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "SENTIMENT_PROVIDER", "OVERLAY_PROVIDERS",
-           "PRIVATE_PUBLIC_URL"]
+           "PRIVATE_PUBLIC_URL", "PRIVATE_COOKIE_SECURE"]
 
 
 def parse(path: Path) -> dict:
@@ -74,10 +79,17 @@ def validate(v: dict) -> list[str]:
         errs.append("KAMAO_ADMIN_EMAIL doesn't look like an email address")
     if v["KAMAO_BACKUP_AGE_RECIPIENT"] and not re.fullmatch(r"age1[0-9a-z]{58}", v["KAMAO_BACKUP_AGE_RECIPIENT"]):
         errs.append("KAMAO_BACKUP_AGE_RECIPIENT must be an age public key (age1...); run age-keygen on your laptop")
-    if v.get("PRIVATE_PUBLIC_URL") and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{2,5})?", v["PRIVATE_PUBLIC_URL"]):
-        errs.append(f"PRIVATE_PUBLIC_URL must be https://host[:port]: {v['PRIVATE_PUBLIC_URL']!r}")
     if not re.fullmatch(r"[A-Za-z0-9.-]+", v["DOMAIN"]):
         errs.append(f"DOMAIN has invalid characters: {v['DOMAIN']!r}")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", v["PRIVATE_DOMAIN"]):
+        errs.append(f"PRIVATE_DOMAIN has invalid characters: {v['PRIVATE_DOMAIN']!r}")
+    elif v["PRIVATE_DOMAIN"].lower() == v["DOMAIN"].lower():
+        errs.append("PRIVATE_DOMAIN must differ from DOMAIN (e.g. app." + v["DOMAIN"] + ")")
+    for n in filter(None, (x.strip() for x in v["PRIVATE_ALLOWED_NETS"].split(","))):
+        try:
+            ipaddress.ip_network(n, strict=False)
+        except ValueError:
+            errs.append(f"PRIVATE_ALLOWED_NETS: {n!r} is not an IP or CIDR (e.g. 203.0.113.0/24)")
     if not re.fullmatch(r"[a-z][a-z0-9_.-]{2,31}", v["KAMAO_ADMIN_USER"]):
         errs.append("KAMAO_ADMIN_USER: 3-32 chars, lowercase letters, digits, . _ -")
     for k in FERNET:
@@ -100,15 +112,13 @@ def write(path: Path, keys: list[str], values: dict, header: str):
     os.chmod(path, 0o600)
 
 
-TAILNET = ",100.64.0.0/10,fd7a:115c:a1e0::/48"
-
-
-def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: dict, private_url: str = "") -> dict:
+def render(repo: Path, config: Path | None, ip: str, environ: dict) -> dict:
     existing = {**parse(repo / ".env"), **parse(repo / ".env.private")}
     cfg = parse(config) if config else {}
     v = {}
     for k, d in DEFAULTS.items():
-        v[k] = next((x for x in (environ.get(k), cfg.get(k), existing.get(k)) if x), d)
+        old = None if k in NOT_FROM_EXISTING else existing.get(k)
+        v[k] = next((x for x in (environ.get(k), cfg.get(k), old) if x), d)
     generated = []
     for k in SECRETS:
         v[k] = next((x for x in (existing.get(k), cfg.get(k), environ.get(k)) if x), "")
@@ -117,13 +127,12 @@ def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: d
     v["KAMAO_ADMIN_EMAIL"] = (v["KAMAO_ADMIN_EMAIL"] or v["CONTACT_EMAIL"]).strip().lower()
     if not v["DOMAIN"]:
         v["DOMAIN"] = f"{ip.replace('.', '-')}.sslip.io" if ip else "localhost"
+    v["PRIVATE_DOMAIN"] = (v["PRIVATE_DOMAIN"] or f"app.{v['DOMAIN']}").strip().lower()
     v.update(COMPOSE_PROJECT_NAME="kamao", ENV="prod", COOKIE_SECURE="1",
-             # Always localhost: phones reach it through `tailscale serve` (HTTPS :8443), which proxies to
-             # 127.0.0.1 and forwards the tailnet client address (hence the tailnet ranges).
-             PRIVATE_HOST="127.0.0.1",
-             PRIVATE_ALLOWED_NETS="127.0.0.1/32,::1/128" + (TAILNET if tailscale else ""),
-             PRIVATE_PUBLIC_URL=private_url.rstrip("/") if tailscale else "",
-             DATABASE_URL=f"postgresql+psycopg://kamao_ro:{v['READONLY_DB_PASSWORD']}@127.0.0.1:5432/invplat")
+             # The private app sits on the Docker network (port not published); Caddy serves it on 443.
+             PRIVATE_HOST="0.0.0.0",
+             PRIVATE_PUBLIC_URL=f"https://{v['PRIVATE_DOMAIN']}", PRIVATE_COOKIE_SECURE="1",
+             DATABASE_URL=f"postgresql+psycopg://kamao_ro:{v['READONLY_DB_PASSWORD']}@db:5432/invplat")
     errs = validate(v)
     if errs:
         raise SystemExit("Settings problems:\n  - " + "\n  - ".join(errs))
@@ -132,7 +141,8 @@ def render(repo: Path, config: Path | None, ip: str, tailscale: bool, environ: d
     write(repo / ".env.private", PRIVATE, v, note + "# PRIVATE research + trading. Never share.\n")
     return {"domain": v["DOMAIN"], "admin_user": v["KAMAO_ADMIN_USER"],
             "site_admin_email": v["KAMAO_ADMIN_EMAIL"],
-            "backup_encrypted": bool(v["KAMAO_BACKUP_AGE_RECIPIENT"]), "private_url": v["PRIVATE_PUBLIC_URL"], "generated": generated,
+            "backup_encrypted": bool(v["KAMAO_BACKUP_AGE_RECIPIENT"]), "private_url": v["PRIVATE_PUBLIC_URL"],
+            "private_domain": v["PRIVATE_DOMAIN"], "generated": generated,
             "readonly_password": v["READONLY_DB_PASSWORD"], "kite_configured": bool(v["KITE_API_KEY"]),
             "ai": [p for p in ("ANTHROPIC", "GEMINI", "OPENAI") if v[f"{p}_API_KEY"]]}
 
@@ -142,10 +152,8 @@ def main(argv=None):
     ap.add_argument("--repo", required=True, type=Path)
     ap.add_argument("--config", type=Path)
     ap.add_argument("--ip", default="")
-    ap.add_argument("--tailscale", action="store_true")
-    ap.add_argument("--private-url", default="", help="https://<host>.ts.net:8443 when served over Tailscale")
     a = ap.parse_args(argv)
-    out = render(a.repo, a.config, a.ip, a.tailscale, dict(os.environ), a.private_url)
+    out = render(a.repo, a.config, a.ip, dict(os.environ))
     json.dump(out, sys.stdout)
 
 

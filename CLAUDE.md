@@ -21,7 +21,9 @@ disclosures; the owner's private research (Kite data, scoring, prediction engine
 - `invplat/web/` FastAPI + Jinja templates; `invplat/cli.py` agents + scheduler
 - `research_private/` owner's stock agent (Graham/Piotroski/Buffett, walk-forward prediction)
 - `research_private/kite/` Kite Connect: daily manual login (never automate credentials/TOTP), encrypted token,
-  private DB (`PRIVATE_DATABASE_URL`), read-only unless `KITE_ALLOW_ORDERS=1`, dashboard on 127.0.0.1 only.
+  private DB (`PRIVATE_DATABASE_URL`), read-only unless `KITE_ALLOW_ORDERS=1`. The private app is served on 443 at its own
+  hostname (`PRIVATE_DOMAIN`, never the public site's origin) behind password + TOTP (owner decision, Dec 2026); never
+  publish its container port, never weaken its sign-in, and accept postbacks only with a valid checksum.
   `tests/test_kite_private.py` asserts invplat/ never imports research_private or kiteconnect — keep it passing.
 - Private app users: one admin + sub-admins who must be IMMEDIATE FAMILY (spouse, dependent child, dependent
   parent) because all accounts share the VM's static IP. Never relax `accounts.FAMILY_RELATIONS`. TOTP is mandatory.
