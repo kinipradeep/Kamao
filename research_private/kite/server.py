@@ -630,6 +630,8 @@ def _run_lab():
         except Exception:
             kite = None
         lab.run(kite=kite)
+        from ..decide import refit_all
+        refit_all()
         _LAB["error"] = None
     except Exception as e:
         logging.getLogger("lab").exception("lab failed")
@@ -641,7 +643,10 @@ def _run_lab():
 @app.get("/autopilot", response_class=HTMLResponse)
 def autopilot_page(request: Request, u: PrivateUser = Depends(admin_only)):
     from .. import autopilot
+    from .. import decide
+    today = dt.datetime.now(autopilot.IST).date()
     return render(request, "p_autopilot.html", u, a=autopilot.summary(), lab_state=_LAB, research=True,
+                  decisions=decide.recent(today), calib=decide.calibration(), dmodels=decide.models(),
                   allow_orders=settings.KITE_ALLOW_ORDERS, styles=list(autopilot.STYLE_CAP), msg=request.query_params.get("msg"))
 
 

@@ -161,6 +161,11 @@ def schedule():
             logging.info("lab: %s", {k: v["passed"] for k, v in lab_run(kite=kite).items()})
         except Exception:
             logging.exception("lab failed")
+        try:
+            from ..decide import refit_all
+            logging.info("decision models: %s", {g: m.get("note") for g, m in refit_all().items()})
+        except Exception:
+            logging.exception("decision model refit failed")
 
     # every minute 09:15-15:30 (exits, limits, entries in each style's window); max_instances=1 so passes never overlap
     sch.add_job(autopilot_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
@@ -319,6 +324,9 @@ def main(argv=None):
         for name, r in lab_run(kite=kite).items():
             o = r["metrics"].get("out_of_sample", {})
             print(f"{name:<20} {'PASSED' if r['passed'] else 'not passed':<11} {o}")
+        from ..decide import refit_all
+        for g, m in refit_all().items():
+            print(f"decision model {g:<9} {m.get('note')}  (closed ideas: {m.get('n')}, Brier: {m.get('brier', '-')})")
     elif a.cmd == "recommend" and a.mode != "swing":
         from ..intraday import run as live_scan
         out = live_scan(a.mode, use_llm=not a.no_llm)

@@ -225,6 +225,26 @@ class Screen(Base):
     last_symbols: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class DecisionLog(Base):
+    """Every Autopilot decision (taken or skipped) with its estimated P(win), expected value and evidence."""
+    __tablename__ = "decision_log"
+    __table_args__ = (UniqueConstraint("day", "style", "symbol"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    day: Mapped[dt.date] = mapped_column(Date, index=True)
+    style: Mapped[str] = mapped_column(String(16))
+    symbol: Mapped[str] = mapped_column(String(32))
+    reco_id: Mapped[int | None] = mapped_column(Integer)
+    idea_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    p: Mapped[float] = mapped_column(Float, default=0.0)
+    ev: Mapped[float] = mapped_column(Float, default=0.0)
+    cost_r: Mapped[float] = mapped_column(Float, default=0.0)
+    breakeven: Mapped[float] = mapped_column(Float, default=0.0)
+    model: Mapped[str] = mapped_column(String(8), default="prior")
+    taken: Mapped[bool] = mapped_column(Boolean, default=False)
+    reason: Mapped[str | None] = mapped_column(String(200))
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 class AutoState(Base):
     """The Autopilot's settings and running state (one row). Hard limits live here and in code; the
     learning loop never changes them."""

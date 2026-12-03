@@ -7,9 +7,14 @@ Where trades come from
   btst      the 15:00 buy-today-sell-tomorrow list, entered 15:00-15:20, sold next morning 09:20-09:40
   momentum  first trading day of the month after 09:30: top stocks by 6-month strength (skipping the last
             month) above their 200-day average; held until they drop out of the top 20
-Filters: list score >= 50, no AI "avoid", no results/board meeting due, not at the upper circuit, one position
+Filters: list score >= 45, no AI "avoid", no results/board meeting due, not at the upper circuit, one position
 per stock, per-style and overall position caps, entries start no earlier than 09:25 (the opening minutes
 belong to faster players), stops nudged below obvious round numbers.
+Decision engine (decide.py): each candidate is weighed on everything Kamao knows - other lists, your Chartink
+alerts and screens, the forecast, the AI reviews, each setup's real track record and the market regime - into
+P(win) after costs and expected value in R. Only trades with P(win) >= break-even + 5 points and EV >= +0.10 R
+go live, best EV first, sized by quarter-Kelly on that P(win) (never above the risk-per-trade limit). Paper also
+takes "explore" trades with EV >= 0 so it keeps learning while live waits for a proven edge.
 
 Hard limits (code + settings; the learning loop can't change them)
   * the pot (default ₹50,000); real orders only use pot x live_fraction (starts at 10%)
@@ -45,7 +50,7 @@ WINDOWS = {"swing": (dt.time(9, 25), dt.time(10, 0)), "intraday": (dt.time(9, 25
 LIST_FOR = {"swing": "short", "intraday": "intraday", "btst": "btst"}
 LAB_FOR = {"swing": ("swing_breakout", "swing_pullback"), "intraday": ("intraday_orb",), "btst": ("btst_strong_close",),
            "momentum": ("momentum_6m",)}
-MIN_SCORE = 50.0
+MIN_SCORE = 45.0                                       # the decision engine does the real filtering
 ENTRY_SLIP = 0.002                                     # marketable limit: up to 0.2% above last price
 
 
@@ -170,10 +175,18 @@ class Candidate:
     hold_days: int
     score: float
     reco_id: int | None = None
+    p: float | None = None                             # decision engine: P(win) after costs
+    ev: float | None = None                            # expected value in R
+    kelly: float | None = None                         # full-Kelly fraction on p (sizing uses a quarter)
+    why: str | None = None
 
 
 def size(st: AutoState, mode: str, c: Candidate, regime_f: float) -> int:
     risk_pct = st.risk_per_trade_pct
+    if c.kelly is not None:                            # decision engine: quarter-Kelly on this trade's P(win)
+        if c.kelly <= 0:
+            return 0
+        risk_pct = min(risk_pct, max(0.1, 0.25 * c.kelly * 100))
     k = kelly_fraction(c.style)
     if k is not None:
         if k <= 0:
@@ -290,12 +303,64 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
         need = {c.symbol for c in cands} - set(quotes)
         if need and kite is not None:
             quotes.update(_ltp(kite, need))
-    for c in sorted(cands, key=lambda c: -c.score):
+    weighed = weigh(cands, today, now)
+    report["decisions"] = [{"symbol": c.symbol, "style": c.style, "p": round(c.p, 3), "ev": round(c.ev, 2), "why": c.why}
+                           for c, rec, _, v in weighed if rec is not None and (v.take or v.explore)]
+    for c, rec, evd, v in weighed:
+        taken = False
         for mode in ("paper", "live"):
+            if not (v.take or (mode == "paper" and v.explore)):
+                continue
             r = _enter(mode, st, c, now, quotes, kite, rf, live_ok)
             if r:
                 report["entries"].append(r)
+                taken = taken or "refused" not in r
+        if rec is None:
+            continue
+        try:
+            from . import decide
+            decide.record(today, c.style, rec, evd, v, taken)
+        except Exception:                                  # the log is for review; never block trading on it
+            log.exception("decision log failed")
     return report
+
+
+_CACHE: dict = {}
+
+
+def weigh(cands: list[Candidate], today: dt.date, now: dt.datetime) -> list[tuple]:
+    """Run every list candidate through the decision engine. Momentum (own rules) passes through as 'take'.
+    Returns [(candidate, recommendation, evidence, verdict)], best expected value first."""
+    from . import decide
+    if not cands:
+        return []
+    out = []
+    with Session() as s:
+        recs = {r.id: r for r in s.scalars(select(Recommendation).where(
+            Recommendation.id.in_([c.reco_id for c in cands if c.reco_id])))}
+        for r in recs.values():
+            s.expunge(r)
+    key = (today, now.hour, now.minute // 30)
+    if _CACHE.get("key") != key:                           # base rates / models / context: refresh every 30 min
+        _CACHE.clear()
+        _CACHE.update(key=key, models=decide.models(), base={})
+    ctx = decide.context(today, now.time())
+    for c in cands:
+        rec = recs.get(c.reco_id)
+        if rec is None:                                    # momentum: its own lab-tested rules
+            v = decide.Verdict(1.0, 0.0, 0.0, 0.0, True, "momentum rules", "rules", 0.0)
+            c.kelly = None
+            out.append((c, None, decide.Evidence(c.symbol, "momentum", {}), v))
+            continue
+        group = decide.GROUPS.get(rec.horizon, "swing")
+        if group not in _CACHE["base"]:
+            _CACHE["base"][group] = decide.base_rate(group)[0]
+        evd = decide.gather(rec, ctx)
+        v = decide.judge(evd, c.entry, c.stop, c.target, group, _CACHE["models"].get(group), _CACHE["base"][group])
+        c.p, c.ev, c.kelly = v.p, v.ev, v.kelly
+        c.why = v.reason + ("; " + "; ".join(evd.notes) if evd.notes else "")
+        out.append((c, rec, evd, v))
+    return sorted(out, key=lambda x: (x[3].take, x[3].explore, x[0].ev if x[0].ev is not None else 9), reverse=True)
 
 
 def _ltp(kite, symbols) -> dict[str, float]:
