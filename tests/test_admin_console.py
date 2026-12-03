@@ -179,3 +179,40 @@ def test_server_command(capsys):
         cli.main(["reset-password", "nobody@kamao.in"])
     sh = (Path(__file__).parent.parent / "deploy/admin.sh").read_text()
     assert "EUID -eq 0" in sh and "docker compose exec -T web python -m invplat.cli" in sh
+
+
+def test_server_set_admin_creates_then_updates(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO("too short\n"))
+    with pytest.raises(SystemExit, match="at least 10"):
+        cli.main(["set-admin", "chief@kamao.in"])
+    monkeypatch.setattr("sys.stdin", io.StringIO("my own chosen pass 1\n"))
+    cli.main(["set-admin", "Chief@Kamao.in", "--name", "Chief"])
+    assert "created" in capsys.readouterr().out
+    u = user("chief@kamao.in")
+    assert u.is_admin and not u.must_change_password and sec.verify_password("my own chosen pass 1", u.password_hash)
+    c = TestClient(app)
+    assert login(c, "chief@kamao.in", "my own chosen pass 1").headers["location"] == "/mfa/setup"   # admin: enrol first
+    epoch = u.session_epoch or 0
+    monkeypatch.setattr("sys.stdin", io.StringIO("another chosen pass 2\n"))
+    cli.main(["set-admin", "chief@kamao.in"])
+    u = user("chief@kamao.in")
+    assert "updated" in capsys.readouterr().out and u.session_epoch == epoch + 1
+    assert sec.verify_password("another chosen pass 2", u.password_hash)
+    with Session() as s:
+        assert s.query(AdminAudit).filter_by(action="admin_password_set", target="chief@kamao.in").count() == 2
+
+
+def test_admin_setup_script_keeps_passwords_off_disk_and_ps():
+    root = Path(__file__).parent.parent
+    sh = (root / "deploy/admin.sh").read_text()
+    setup = sh.split("setup() {")[1].split("\ncase ")[0]
+    assert "read -rsp" in sh and "</dev/tty" in sh                       # hidden typing, from the terminal
+    # passwords travel on stdin only, never as arguments or files
+    assert "printf '%s\\n' \"$site_pw\" | docker compose exec -T web python -m invplat.cli set-admin \"$email\"" in setup
+    assert "printf '%s\\n' \"$priv_pw\" | docker compose exec -T research python -m research_private.kite set-admin \"$user\"" in setup
+    assert ">" not in setup.replace(">/dev/tty", "").replace("2>/dev/null", "")   # nothing redirected to a file
+    assert "unset site_pw priv_pw" in setup
+    up = (root / "deploy/update.sh").read_text()
+    assert "--admin" in up and "--no-admin" in up and 'bash "$KAMAO_DIR/deploy/admin.sh" setup' in up
+    assert "-t 0 && -t 1" in up                                           # never prompts in scripts / cron

@@ -69,7 +69,9 @@ Nothing on the site is public: every page except **Log in**, the invitation page
 - **People & invitations:** invite, revoke an open invitation, and per person: **Reset password** (one-time temporary password shown once), **Reset authenticator** (lost phone), **Sign out everywhere**, **Make admin / Remove admin**, **Switch off / Switch on** (blocks sign-in, keeps their data), **Delete** (account, watchlist and consents). You can't switch off, demote or delete yourself, so there's always an admin.
 - **Activity log:** every invitation, reset, role or access change and manual agent run, with who did it.
 
-**Server command** (root): `sudo kamao-admin users | invite EMAIL [--admin] | reset-password EMAIL | reset-mfa EMAIL | make-admin EMAIL | disable EMAIL | enable EMAIL`.
+**Choose your own admin passwords.** `sudo kamao-update --admin` (or answer **y** when `kamao-update` asks at the end, or any time `sudo kamao-admin setup`) asks for the members' site admin email and the private app admin username, then the passwords (typed hidden, twice, 12+ characters, optionally the same for both). Accounts are created if missing or updated if they exist; other sessions are signed out; authenticators are kept (or set up at first sign-in). Passwords go straight into the apps over stdin: never on a command line, in kamao.env or in a file. `kamao-update --no-admin` never asks (for scripts).
+
+**Server command** (root): `sudo kamao-admin setup | users | invite EMAIL [--admin] | reset-password EMAIL | reset-mfa EMAIL | make-admin EMAIL | disable EMAIL | enable EMAIL`.
 
 ## Admin sign-in (MFA)
 Admins sign in with a password plus a 6-digit code from an authenticator app (TOTP). On an admin's first sign-in (installer-created or after `make-admin`), you're taken to setup: scan the QR code and save the 10 one-time recovery codes. `/admin` asks for a fresh code every 12 hours (`ADMIN_MFA_MAX_AGE_H`). If you lose your phone, use a recovery code. If those are gone too, run `docker compose exec web python -m invplat.cli reset-mfa you@yourdomain.in` on the VM. Regular users can turn MFA on from their account page. See `SECURITY.md` for the security review.
