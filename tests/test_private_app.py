@@ -640,7 +640,7 @@ def test_chartink_webhook(people, monkeypatch):
     import ipaddress
     monkeypatch.setattr(server, "NETS", [ipaddress.ip_network("198.51.100.0/24")])   # allowlist on: hook still open
     r = c.post(f"/hooks/chartink/{secret}", json=payload)
-    assert r.status_code == 200 and r.json() == {"ok": True, "stocks": 2}            # digits / junk dropped
+    assert r.status_code == 200 and r.json() == {"ok": True, "stocks": 2, "rescan": None}   # digits / junk dropped; swing: no live rescan
     form = "stocks=KPITTECH&trigger_prices=1500.5&triggered_at=3%3A05+pm&scan_name=Short+term+breakouts%21"
     r = c.post(f"/hooks/chartink/{secret}", content=form.encode(),
                headers={"content-type": "application/x-www-form-urlencoded"})

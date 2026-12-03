@@ -113,3 +113,59 @@ def test_live_scans_refuse_when_market_is_closed():
         intraday.run("intraday", now=saturday)
     with pytest.raises(intraday.MarketClosed):
         intraday.run("btst", now=dt.datetime(2026, 12, 4, 8, 0, tzinfo=IST))
+
+
+# ------------------------------------------------------------------ Chartink alerts routed by scan-name prefix
+def test_chartink_prefix_routes_alerts_into_live_scans(market, monkeypatch):
+    from research_private import chartink
+    from research_private.kite import server
+    from research_private.kite.store import BrowserCapture
+    assert chartink.mode_for("DT Opening range breakout") == "intraday"
+    assert chartink.mode_for("btst-strong close") == "btst"
+    assert chartink.mode_for("SW Volume breakout") == chartink.mode_for("Short term breakouts") == "swing"
+    assert chartink.setup_key("DT Opening range breakout") == "ck_opening_range_breakout"
+    init_db()
+    with Session() as s:
+        s.query(BrowserCapture).filter(BrowserCapture.source.like("screen:CK %")).delete(synchronize_session=False)
+        s.commit()
+    assert chartink.record({"stocks": "FLAT,GAPPER", "trigger_prices": "300.2,103.9", "scan_name": "DT Opening range breakout"},
+                           today=DAY) == 2
+    chartink.record({"stocks": "STRONG", "trigger_prices": "206", "scan_name": "BTST Strong close"}, today=DAY)
+    chartink.record({"stocks": "WEAK", "scan_name": "SW Near 52-week high"}, today=DAY)
+    assert chartink.flagged("intraday", day=DAY) == {"FLAT": ["DT Opening range breakout"], "GAPPER": ["DT Opening range breakout"]}
+    assert set(chartink.flagged("btst", day=DAY)) == {"STRONG"}
+    # the alert is one more setup: FLAT has none of Kamao's own day-trade setups but now gets judged
+    d, early, _ = market
+    early = early.copy()
+    early.loc[early.symbol == "FLAT", ["ltp", "volume"]] = [300.9, 600_000]       # heavy volume, no own setup
+    plain = intraday.build(early, d, "intraday", AT_0925, {}, {}, {}, {}, (500000.0, 1.0, 200000.0, set()))
+    with_ck = intraday.build(early, d, "intraday", AT_0925, {}, {}, {}, {}, (500000.0, 1.0, 200000.0, set()),
+                             chartink=chartink.flagged("intraday", day=DAY))
+    assert "FLAT" not in {r["symbol"] for r in plain}
+    by = {r["symbol"]: r for r in with_ck}
+    assert "ck_opening_range_breakout" in by["FLAT"]["setups"]
+    assert any("Chartink alert: DT Opening range breakout" in x for x in by["FLAT"]["reasons"])
+    assert "ck_opening_range_breakout" in by["GAPPER"]["setups"]
+    # day-trade alerts don't feed the swing lists; swing and BTST ones do
+    monkeypatch.setattr(recommend.dt, "date", type("D", (dt.date,), {"today": staticmethod(lambda: DAY)}))
+    lists = recommend.lists_map()
+    assert not any(k.startswith("CK DT") for k in lists) and "STRONG" in lists["CK BTST Strong close"]
+    # an alert inside its window starts the live scan once; outside the window or a repeat within 5 minutes does not
+    started = []
+    monkeypatch.setattr(server, "_run_scan", lambda mode="swing": started.append(mode))
+    for st in server._SCANS.values():
+        st.update(running=False, started=None)
+    assert server._chartink_rescan("intraday", AT_0925.replace(minute=40)) == "intraday"
+    server._SCANS["intraday"]["running"] = False
+    assert server._chartink_rescan("intraday", AT_0925.replace(minute=42)) is None          # within 5 minutes
+    assert server._chartink_rescan("btst", AT_0925) is None                                  # outside 14:30-15:20
+    assert server._chartink_rescan("swing", AT_1500) is None
+    assert server._chartink_rescan("btst", AT_1500) == "btst"
+    import time as _t
+    _t.sleep(0.05)
+    assert started == ["intraday", "btst"]
+    for st in server._SCANS.values():
+        st.update(running=False, started=None)
+    with Session() as s:                                     # other tests read "the latest capture day"
+        s.query(BrowserCapture).filter(BrowserCapture.source.like("screen:CK %")).delete(synchronize_session=False)
+        s.commit()
