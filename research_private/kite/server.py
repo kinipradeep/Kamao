@@ -404,7 +404,30 @@ async def chartink_hook(request: Request, key: str):
         data = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
     from .. import chartink
     n = await run_in_threadpool(chartink.record, data)
-    return JSONResponse({"ok": True, "stocks": n})
+    rescan = _chartink_rescan(chartink.mode_for(data.get("scan_name") or data.get("alert_name") or "")) if n else None
+    return JSONResponse({"ok": True, "stocks": n, "rescan": rescan})
+
+
+LIVE_WINDOWS = {"intraday": (dt.time(9, 20), dt.time(11, 0)), "btst": (dt.time(14, 30), dt.time(15, 20))}
+RESCAN_GAP = 300                                             # seconds between alert-triggered live scans
+
+
+def _chartink_rescan(mode: str, now: dt.datetime | None = None) -> str | None:
+    """A day-trade or BTST alert inside its window starts that live scan (background), at most every 5 minutes,
+    so the alert's stocks are analysed while the setup is fresh. Returns the mode started, if any."""
+    if mode not in LIVE_WINDOWS:
+        return None
+    t = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30)))
+    start, end = LIVE_WINDOWS[mode]
+    if t.weekday() >= 5 or not (start <= t.time() <= end):
+        return None
+    with _SCAN_LOCK:
+        st = _SCANS[mode]
+        if st["running"] or (st["started"] and time.time() - st["started"] < RESCAN_GAP):
+            return None
+        st.update(running=True, started=time.time(), error=None)
+        __import__("threading").Thread(target=_run_scan, args=(mode,), daemon=True).start()
+    return mode
 
 
 @app.get("/healthz", response_class=PlainTextResponse)

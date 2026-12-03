@@ -4,8 +4,13 @@ When one of your Chartink scan alerts fires, Chartink POSTs the matching stocks 
 https://<PRIVATE_DOMAIN>/hooks/chartink/<CHARTINK_WEBHOOK_SECRET>, for example:
   {"stocks": "SEPOWER,ASTEC", "trigger_prices": "3.75,541.8", "triggered_at": "2:34 pm",
    "scan_name": "Short term breakouts", "scan_url": "short-term-breakouts", "alert_name": "..."}
-Each scan becomes a list for the day (screen "CK <scan name>"), so its stocks join the next market scan
-and get the full analysis + AI review on the Recommendations page. No Chartink login is stored here.
+Each scan becomes a list for the day (screen "CK <scan name>"). The first word of the scan (or alert) name
+routes it:
+  DT ...    day trade: its stocks join the live intraday scan, which re-runs within a few minutes
+  BTST ...  buy today, sell tomorrow: joins the live BTST scan (re-run from 14:30)
+  SW ... / anything else   swing: joins the next pre-market / after-close scan
+Kamao still checks every stock itself (plan, risk, AI review); a Chartink hit is one more setup, and each
+scan learns its own weight from how its picks turn out. No Chartink login is stored here.
 """
 from __future__ import annotations
 import datetime as dt
@@ -15,6 +20,21 @@ from .kite.store import BrowserCapture, Session, init_db
 
 SYMBOL = re.compile(r"[A-Z0-9&\-]{1,32}")
 MAX_HITS = 500
+MODES = {"DT": "intraday", "BTST": "btst", "SW": "swing"}
+
+
+def mode_for(scan: str) -> str:
+    """'DT Opening range breakout' -> 'intraday'; unprefixed scans are swing."""
+    first = re.split(r"[\s_\-:]+", str(scan or "").strip().upper(), maxsplit=1)[0]
+    return MODES.get(first, "swing")
+
+
+def setup_key(scan: str) -> str:
+    """Learning key for one Chartink scan: 'DT Opening range breakout' -> 'ck_opening_range_breakout'."""
+    words = re.findall(r"[a-z0-9]+", str(scan or "").lower())
+    if words and words[0].upper() in MODES:
+        words = words[1:]
+    return "ck_" + ("_".join(words)[:32] or "alert")
 
 
 def _name(payload: dict) -> str:
@@ -38,7 +58,7 @@ def record(payload: dict, today: dt.date | None = None) -> int:
             price = float(prices[i]) if i < len(prices) and prices[i] else None
         except ValueError:
             price = None
-        hits.append({"symbol": sym, "price": price, "at": at, "scan": scan})
+        hits.append({"symbol": sym, "price": price, "at": at, "scan": scan, "mode": mode_for(scan)})
     if not hits:
         return 0
     init_db()
@@ -48,7 +68,7 @@ def record(payload: dict, today: dt.date | None = None) -> int:
         row = s.scalar(select(BrowserCapture).where(BrowserCapture.captured_on == day, BrowserCapture.source == source,
                                                     BrowserCapture.symbol.is_(None)))
         old = dict(row.data) if row else {}
-        data = {"via": "chartink", "scan_url": str(payload.get("scan_url", ""))[:120],
+        data = {"via": "chartink", "mode": mode_for(scan), "scan_url": str(payload.get("scan_url", ""))[:120],
                 "symbols": sorted(set(old.get("symbols", [])) | {h["symbol"] for h in hits}),
                 "hits": (old.get("hits", []) + hits)[-MAX_HITS:]}
         if row:
@@ -57,6 +77,17 @@ def record(payload: dict, today: dt.date | None = None) -> int:
             s.add(BrowserCapture(captured_on=day, source=source, symbol=None, data=data))
         s.commit()
     return len(hits)
+
+
+def flagged(mode: str, day: dt.date | None = None) -> dict[str, list[str]]:
+    """Stocks today's Chartink alerts flagged for one mode: {symbol: [scan names]}."""
+    out: dict[str, list[str]] = {}
+    for h in today_hits(day):
+        if h.get("mode", mode_for(h.get("scan", ""))) == mode:
+            names = out.setdefault(h["symbol"], [])
+            if h.get("scan") and h["scan"] not in names:
+                names.append(h["scan"])
+    return out
 
 
 def today_hits(today: dt.date | None = None) -> list[dict]:

@@ -200,7 +200,10 @@ def ai_review(recs: list[dict], mode: str, now: dt.datetime) -> None:
 
 
 def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: dt.datetime,
-          sents: dict, events: dict, gov: dict, weights: dict, sizing: tuple, top_n: int = TOP_N) -> list[dict]:
+          sents: dict, events: dict, gov: dict, weights: dict, sizing: tuple, top_n: int = TOP_N,
+          chartink: dict[str, list[str]] | None = None) -> list[dict]:
+    """chartink: {symbol: [scan names]} from today's Chartink alerts for this mode; each scan counts as a setup."""
+    from .chartink import setup_key
     from .trading import size_position
     setups = INTRADAY if mode == "intraday" else BTST
     frac = session_fraction(now)
@@ -219,6 +222,8 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
     out = []
     for x in feats:
         hits = _hits(x, setups)
+        for scan in (chartink or {}).get(x["symbol"], []):
+            hits.append((setup_key(scan), f"Chartink alert: {scan}"))
         if not hits:
             continue
         keys = [k for k, _ in hits]
@@ -248,6 +253,11 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
     assert mode in ("intraday", "btst")
     now = now or dt.datetime.now(dt.timezone.utc)
     t = now.astimezone(IST)
+    try:
+        from .chartink import flagged
+        ck = flagged(mode, day=t.date())
+    except Exception:
+        ck = {}
     if quotes is None:
         if t.weekday() >= 5 or not (OPEN <= t.time() <= CLOSE):
             raise MarketClosed("the market isn't open right now")
@@ -257,7 +267,10 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
         universe = scanner.saved_universe()
         if not universe:
             universe = scanner.build_universe(kite)
-        quotes = live_quotes(kite, universe)
+        extra = [s for s in ck if s not in set(universe)]
+        if extra:
+            _top_up_history(kite, extra[:MAX_CHARTINK_EXTRA])
+        quotes = live_quotes(kite, universe + extra[:MAX_CHARTINK_EXTRA])
         if not quotes.empty and quotes.ts.notna().any():
             last = pd.to_datetime(quotes.ts.dropna()).max()
             if last.date() != t.date():
@@ -270,8 +283,22 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
     except Exception:
         sizing = (0.0, 1.0, 1e9, set())
     recs = build(quotes, daily, mode, now, recommend.sentiment_map(), recommend.upcoming_events(days=1 if mode == "intraday" else 2),
-                 recommend.governance_flags(), bot.arm_weights(), sizing)
+                 recommend.governance_flags(), bot.arm_weights(), sizing, chartink=ck)
     if use_llm:
         ai_review(recs, mode, now)
     recommend.save(t.date(), {mode: recs})
-    return {"mode": mode, "at": t.strftime("%H:%M"), "scanned": len(quotes), "picks": [r["symbol"] for r in recs]}
+    return {"mode": mode, "at": t.strftime("%H:%M"), "scanned": len(quotes), "picks": [r["symbol"] for r in recs],
+            "chartink": sorted(ck)}
+
+
+MAX_CHARTINK_EXTRA = 40
+
+
+def _top_up_history(kite, symbols: list[str]) -> None:
+    """Chartink can flag stocks outside the liquid universe; fetch their daily candles so they can be judged."""
+    from .kite import sync
+    for sym in symbols:
+        try:
+            sync.sync_history(kite, sym, "day")
+        except Exception as e:                       # unknown symbol, rate limit: skip that one
+            log.info("no daily history for Chartink stock %s: %s", sym, e)
