@@ -1,0 +1,27 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card"><h2 style="margin:0">Screeners</h2>
+<p class="muted">Build your own Chartink-style screens on daily Zerodha data. Active screens run with every scan: their stocks get the full analysis on the Recommendations page (and can be picked by the Autopilot). <b>Backtest</b> buys the next open after the screen fires and uses swing exits (stop at the 10-day low or 1.5 ATR, target 2R, 10 days), after charges.</p>
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+{% if result %}<div class="ok"><b>{{ result.name }}</b> on {{ result.scanned }} stocks:
+{% if result.matches is defined %}{{ result.matches|length }} match today{% if result.matches %}: {{ result.matches|join(', ') }}{% endif %}
+{% else %}{% set o = result.backtest.get('out_of_sample', {}) %}{% set i = result.backtest.get('in_sample', {}) %}
+backtest {{ 'PASSED' if result.passed else 'did not pass' }}. Out-of-sample: {{ o.get('trades', 0) }} trades{% if o.get('trades') %}, {{ '%.0f'|format(o.win_rate * 100) }}% winners, {{ '%+.2f'|format(o.avg_net_pct) }}% per trade after costs, profit factor {{ o.profit_factor }}, {{ o.stops }} stopped out{% endif %}. In-sample: {{ i.get('trades', 0) }} trades{% if i.get('trades') %}, {{ '%+.2f'|format(i.avg_net_pct) }}% per trade{% endif %}.{% endif %}</div>{% endif %}</div>
+
+<div class="card"><h3>Your screens</h3><table><tr><th>Screen</th><th>Conditions</th><th>Last run</th><th></th></tr>
+{% for sc in screens %}<tr><td><b>{{ sc.name }}</b>{% if not sc.active %} <span class="muted">(paused)</span>{% endif %}</td><td style="text-align:left">{{ describe(sc.conditions) }}</td>
+<td>{% if sc.last_run_at %}{{ sc.last_symbols|length }} stocks{% else %}—{% endif %}</td><td style="white-space:nowrap">
+{% for act, label in (('run', 'Run now'), ('backtest', 'Backtest'), ('toggle', 'Pause' if sc.active else 'Activate'), ('delete', 'Delete')) %}<form method="post" action="/screeners/{{ sc.id }}/{{ act }}" style="display:inline"{% if act == 'delete' %} data-confirm="Delete {{ sc.name }}?"{% endif %}><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">{{ label }}</button></form> {% endfor %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No screens yet: add a preset below or build your own.</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h3>Add a preset</h3>{% for name, conds in presets.items() %}<form method="post" action="/screeners" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="preset" value="{{ name }}"><button class="btn ghost" title="{{ describe(conds) }}">{{ name }}</button></form> {% endfor %}</div>
+
+<div class="card"><h3>Build a screen</h3><form method="post" action="/screeners"><input type="hidden" name="token" value="{{ csrf }}">
+<label>Name<input name="name" maxlength="40" required placeholder="e.g. Tight base near highs"></label>
+<p class="muted">All conditions must hold. Right side: pick a field, or type a number (e.g. 2 for 2x volume, -0.05 for within 5% of the high).</p>
+{% for i in range(5) %}<div class="row"><label>Field<select name="left{{ i }}"><option value="">—</option>{% for k, v in fields.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Condition<select name="op{{ i }}">{% for k, v in ops.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Times<input name="mult{{ i }}" type="number" step="0.01" value="1"></label>
+<label>Field<select name="right{{ i }}"><option value="">(use number)</option>{% for k, v in fields.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<label>or number<input name="rightnum{{ i }}" type="number" step="any"></label></div>{% endfor %}
+<button class="btn">Save screen</button></form></div>
+{% endblock %}

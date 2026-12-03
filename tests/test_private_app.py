@@ -714,3 +714,65 @@ def test_day_trade_and_btst_tabs_prefill_the_ticket(people, fake, monkeypatch):
     assert r.headers["location"] == "/recommendations?tab=btst"
     for st in server._SCANS.values():
         st["running"] = False
+
+
+# ------------------------------------------------------------------ Autopilot + screener pages
+def test_autopilot_and_screener_pages(people, fake, monkeypatch):
+    from research_private import autopilot, screens
+    from research_private.kite import server
+    from research_private.kite.store import AutoPosition, Screen
+    server._tries.clear()
+    admin, _ = _admin_client(server.app)
+    page = admin.get("/autopilot").text
+    assert "Autopilot" in page and "Strategy lab" in page and "Live trading on" in page and "Run the lab now" in page
+    home = admin.get("/").text
+    assert 'href="/autopilot"' in home and 'href="/screeners"' in home
+    tok = _tok(admin, "/autopilot")
+    # live needs the explicit confirmation box; inputs are bounded
+    r = admin.post("/autopilot/settings", data={"token": tok, "pot": "50000", "risk": "9", "live_on": "yes",
+                                               "paper_on": "yes", "styles": ["swing", "btst"]})
+    assert "Tick the box" in r.text and not autopilot.state().live_on
+    admin.post("/autopilot/settings", data={"token": tok, "pot": "50000", "risk": "9", "daily": "3", "drawdown": "10",
+                                           "max_positions": "5", "live_on": "yes", "understand": "yes",
+                                           "paper_on": "yes", "styles": ["swing", "btst", "bogus"]})
+    st = autopilot.state()
+    assert st.live_on and st.risk_per_trade_pct == 1.0 and st.styles == ["swing", "btst"] and st.live_fraction == 0.10
+    autopilot.update(live_on=False)
+    # a paper position closes from the page
+    with Session() as s:
+        p = AutoPosition(mode="paper", style="swing", strategy="swing_breakout", symbol="PAPERCO", product="CNC", qty=10,
+                         entry=100.0, stop=95.0, target=110.0, opened_on=dt.date(2026, 12, 2),
+                         exit_by=dt.date(2026, 12, 16), status="open")
+        s.add(p)
+        s.commit()
+        pid = p.id
+    assert "PAPERCO" in admin.get("/autopilot").text
+    r = admin.post(f"/autopilot/close/{pid}", data={"token": _tok(admin, "/autopilot")})
+    with Session() as s:
+        p = s.get(AutoPosition, pid)
+        assert p.status == "closed" and p.exit_reason == "manual" and p.pnl is not None
+    assert admin.post("/autopilot/lab", data={}).status_code == 400                     # CSRF
+    # screeners: preset, custom builder, bad input
+    tok = _tok(admin, "/screeners")
+    name = next(iter(screens.PRESETS))
+    admin.post("/screeners", data={"token": tok, "preset": name})
+    r = admin.post("/screeners", data={"token": tok, "name": "My tight base", "left0": "close", "op0": ">=",
+                                       "right0": "", "rightnum0": "", "mult0": "1"})
+    assert "error" in r.text.lower() or "number" in r.text.lower()
+    admin.post("/screeners", data={"token": tok, "name": "My tight base", "left0": "close", "op0": ">", "right0": "sma50",
+                                   "mult0": "1", "left1": "vol_ratio", "op1": ">=", "rightnum1": "2", "mult1": "1"})
+    with Session() as s:
+        names = {x.name for x in s.query(Screen).all()}
+    assert {name, "My tight base"} <= names
+    page = admin.get("/screeners").text
+    assert "My tight base" in page and "Backtest" in page
+    sid = next(sc.id for sc in screens.all_screens() if sc.name == "My tight base")
+    admin.post(f"/screeners/{sid}/toggle", data={"token": _tok(admin, "/screeners")})
+    assert not next(sc for sc in screens.all_screens() if sc.id == sid).active
+    admin.post(f"/screeners/{sid}/delete", data={"token": _tok(admin, "/screeners")})
+    assert sid not in {sc.id for sc in screens.all_screens()}
+    with Session() as s:                                   # active screens would join later tests' scans
+        s.query(Screen).delete()
+        s.query(AutoPosition).delete()
+        s.commit()
+    autopilot.update(live_on=False, styles=list(autopilot.STYLE_CAP))

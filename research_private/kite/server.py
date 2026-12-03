@@ -8,6 +8,7 @@ Kite redirect URL: https://PRIVATE_DOMAIN/kite/callback   Postback URL: https://
 (the admin page shows both).
 """
 from __future__ import annotations
+import datetime as dt
 import ipaddress
 import json
 import logging
@@ -591,6 +592,190 @@ def recommendations_list(request: Request, token: str = Form(""), name: str = Fo
     return render(request, "p_msg.html", u, msg=(f"Added {n} symbols to the list '{name or 'pasted list'}'. "
                                                  "They're included in the next scan for 7 days." if n else
                                                  "No NSE symbols found in what you pasted."))
+
+
+# ------------------------------------------------------------------ Autopilot + lab + screeners (admin only)
+_LAB = {"running": False, "error": None, "finished": None}
+
+
+def _run_lab():
+    from .. import lab
+    try:
+        from .client import get_client
+        try:
+            kite = get_client()
+        except Exception:
+            kite = None
+        lab.run(kite=kite)
+        _LAB["error"] = None
+    except Exception as e:
+        logging.getLogger("lab").exception("lab failed")
+        _LAB["error"] = f"{type(e).__name__}: {e}"[:300]
+    finally:
+        _LAB["running"], _LAB["finished"] = False, time.time()
+
+
+@app.get("/autopilot", response_class=HTMLResponse)
+def autopilot_page(request: Request, u: PrivateUser = Depends(admin_only)):
+    from .. import autopilot
+    return render(request, "p_autopilot.html", u, a=autopilot.summary(), lab_state=_LAB, research=True,
+                  allow_orders=settings.KITE_ALLOW_ORDERS, styles=list(autopilot.STYLE_CAP), msg=request.query_params.get("msg"))
+
+
+def _num(v, lo, hi, default):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    return min(max(x, lo), hi)
+
+
+@app.post("/autopilot/settings")
+def autopilot_settings(request: Request, token: str = Form(""), pot: str = Form(""), risk: str = Form(""),
+                       max_positions: str = Form(""), daily: str = Form(""), drawdown: str = Form(""),
+                       paper_on: str = Form(""), live_on: str = Form(""), understand: str = Form(""),
+                       styles: list[str] = Form(default=[]), u: PrivateUser = Depends(admin_only)):
+    """Limits are bounded here so a typo can't create a dangerous setting."""
+    check_csrf(request, token)
+    from .. import autopilot
+    st = autopilot.state()
+    want_live = live_on == "yes"
+    if want_live and not st.live_on and understand != "yes":
+        return RedirectResponse("/autopilot?msg=Tick+the+box+to+confirm+real+money+before+switching+live+on", 303)
+    autopilot.update(pot=_num(pot, 10_000, 10_00_000, st.pot), risk_per_trade_pct=_num(risk, 0.1, 1.0, st.risk_per_trade_pct),
+                     max_positions=int(_num(max_positions, 1, 10, st.max_positions)),
+                     daily_loss_pct=_num(daily, 0.5, 5.0, st.daily_loss_pct),
+                     max_drawdown_pct=_num(drawdown, 2.0, 20.0, st.max_drawdown_pct),
+                     paper_on=paper_on == "yes", live_on=want_live and not st.live_killed,
+                     styles=[x for x in styles if x in autopilot.STYLE_CAP])
+    return RedirectResponse("/autopilot?msg=Saved", 303)
+
+
+@app.post("/autopilot/rearm")
+def autopilot_rearm(request: Request, token: str = Form(""), understand: str = Form(""),
+                    u: PrivateUser = Depends(admin_only)):
+    """After a drawdown stop: re-enable live mode (back to the smallest live slice)."""
+    check_csrf(request, token)
+    if understand != "yes":
+        return RedirectResponse("/autopilot?msg=Tick+the+box+to+confirm", 303)
+    from .. import autopilot
+    autopilot.update(live_killed=False, live_on=False, halted_until=None, halted_reason=None,
+                     live_fraction=autopilot.LADDER[0])
+    return RedirectResponse("/autopilot?msg=Re-armed.+Switch+live+on+when+ready+(starts+at+10%25+of+the+pot)", 303)
+
+
+@app.post("/autopilot/close/{pid}")
+def autopilot_close(request: Request, pid: int, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import autopilot
+    from ..trading import TradeRefused, auto_exit
+    from .store import AutoPosition
+    st = autopilot.state()
+    with Session() as s:
+        p = s.get(AutoPosition, pid)
+        if not p or p.status not in ("open", "pending"):
+            raise HTTPException(404)
+        from .client import get_client
+        try:
+            kite = get_client(st.account_id, allow_orders=True) if p.mode == "live" else get_client()
+            px = kite.ltp([f"NSE:{p.symbol}"])[f"NSE:{p.symbol}"]["last_price"]
+        except Exception:
+            kite, px = None, p.entry
+        if p.mode == "live":
+            if p.status == "pending":
+                try:
+                    kite.cancel_order(variety="regular", order_id=p.order_id)
+                except Exception:
+                    pass
+                p.status, p.note = "cancelled", "cancelled by you"
+            else:
+                try:
+                    auto_exit(st.account_id, autopilot._owner(st), kite, p.symbol, p.qty, p.product, p.stop_ref)
+                except (TradeRefused, AttributeError) as e:
+                    return render(request, "p_msg.html", u, msg=f"Couldn't close {p.symbol}: {e}")
+                autopilot._close(p, px, "manual", dt.datetime.now(dt.timezone.utc), s)
+        else:
+            autopilot._close(p, px, "manual", dt.datetime.now(dt.timezone.utc), s)
+        s.commit()
+    return RedirectResponse("/autopilot?msg=Closed", 303)
+
+
+@app.post("/autopilot/lab")
+def autopilot_lab(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    with _SCAN_LOCK:
+        if not _LAB["running"]:
+            _LAB.update(running=True, error=None)
+            __import__("threading").Thread(target=_run_lab, daemon=True).start()
+    return RedirectResponse("/autopilot?msg=Lab+running+in+the+background+(a+few+minutes)", 303)
+
+
+@app.get("/screeners", response_class=HTMLResponse)
+def screeners_page(request: Request, u: PrivateUser = Depends(admin_only)):
+    from .. import screens
+    return render(request, "p_screeners.html", u, screens=screens.all_screens(), fields=screens.FIELDS, ops=screens.OPS,
+                  presets=screens.PRESETS, describe=screens.describe, research=True, result=None, error=None)
+
+
+def _screen_frames():
+    from .. import lab, scanner
+    frames, _ = lab.load(scanner.saved_universe()[:500])
+    return frames
+
+
+@app.post("/screeners", response_class=HTMLResponse)
+async def screeners_save(request: Request, u: PrivateUser = Depends(admin_only)):
+    from .. import screens
+    form = await request.form()
+    check_csrf(request, form.get("token", ""))
+    preset = form.get("preset", "")
+    if preset in screens.PRESETS:
+        name, conds = preset, screens.PRESETS[preset]
+    else:
+        name, conds = form.get("name", ""), []
+        for i in range(6):
+            left = form.get(f"left{i}", "")
+            if not left:
+                continue
+            right = form.get(f"right{i}", "") or form.get(f"rightnum{i}", "")
+            conds.append({"left": left, "op": form.get(f"op{i}", ">"), "right": right, "mult": form.get(f"mult{i}", "1") or 1})
+    try:
+        await run_in_threadpool(screens.save, name, conds)
+    except screens.ScreenError as e:
+        return render(request, "p_screeners.html", u, screens=screens.all_screens(), fields=screens.FIELDS,
+                      ops=screens.OPS, presets=screens.PRESETS, describe=screens.describe, research=True,
+                      result=None, error=str(e))
+    return RedirectResponse("/screeners", 303)
+
+
+@app.post("/screeners/{sid}/{action}", response_class=HTMLResponse)
+def screeners_action(request: Request, sid: int, action: str, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import screens
+    from .store import Screen
+    with Session() as s:
+        sc = s.get(Screen, sid)
+        if not sc:
+            raise HTTPException(404)
+        if action == "toggle":
+            sc.active = not sc.active
+            s.commit()
+            return RedirectResponse("/screeners", 303)
+        if action == "delete":
+            s.delete(sc)
+            s.commit()
+            return RedirectResponse("/screeners", 303)
+        conds, name = sc.conditions, sc.name
+    if action not in ("run", "backtest"):
+        raise HTTPException(404)
+    frames = _screen_frames()
+    if action == "run":
+        result = {"name": name, "matches": screens.matches(conds, frames), "scanned": len(frames)}
+    else:
+        ok, m = screens.backtest(conds, frames)
+        result = {"name": name, "backtest": m, "passed": ok, "scanned": len(frames)}
+    return render(request, "p_screeners.html", u, screens=screens.all_screens(), fields=screens.FIELDS, ops=screens.OPS,
+                  presets=screens.PRESETS, describe=screens.describe, research=True, result=result, error=None)
 
 
 @app.get("/review", response_class=HTMLResponse)

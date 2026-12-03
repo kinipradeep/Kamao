@@ -13,8 +13,9 @@ Deleted (defaults; override with RETAIN_<NAME>_DAYS in kamao.env):
   trade ideas: scored ones after 730 days; ones that could never be scored after 400 days
   forecasts in the live scoreboard: scored ones after 730 days; never-scored ones after 60 days
   Zerodha order postbacks                                           after 730 days
+  strategy-lab results                                              after 400 days
   AI lessons: only the newest 300 are kept
-Never deleted: order audit, activity log, people/accounts, Zerodha account links, learned setup weights.
+Never deleted: Autopilot trades (its P&L ledger), order audit, activity log, people/accounts, Zerodha account links, learned setup weights.
 """
 from __future__ import annotations
 import datetime as dt
@@ -23,14 +24,14 @@ import os
 import time
 from sqlalchemy import and_, delete, func, or_, select, text
 from .kite import settings
-from .kite.store import (BrowserCapture, Candle, Instrument, KiteSession, LatestTick, Lesson, OrderUpdate, PredictionLog,
+from .kite.store import (BrowserCapture, Candle, LabResult, Instrument, KiteSession, LatestTick, Lesson, OrderUpdate, PredictionLog,
                          Recommendation, SentimentScore, Session, Snapshot, TradeIdea, engine, init_db)
 
 log = logging.getLogger("housekeeping")
 DEFAULTS = {"SESSIONS": 1, "TICKS": 7, "INTRADAY_CANDLES": 90, "DAILY_CANDLES": 1100, "DELISTED": 30,
             "SNAPSHOT_THIN": 30, "SNAPSHOTS": 730, "SENTIMENT": 180, "CAPTURES": 120, "RECOMMENDATIONS": 400,
             "IDEAS_SCORED": 730, "IDEAS_UNSCORABLE": 400, "FORECASTS_SCORED": 730, "FORECASTS_UNSCORED": 60,
-            "POSTBACKS": 730}
+            "POSTBACKS": 730, "LAB": 400}
 KEEP_LESSONS = 300
 
 
@@ -105,6 +106,7 @@ def run(dry_run: bool = False, now: dt.datetime | None = None) -> dict:
             and_(PredictionLog.realized.is_not(None), PredictionLog.made_on < today - dt.timedelta(days=days("FORECASTS_SCORED"))),
             and_(PredictionLog.realized.is_(None), PredictionLog.made_on < today - dt.timedelta(days=days("FORECASTS_UNSCORED")))))
         purge("order_postbacks", OrderUpdate, OrderUpdate.received_at < _ago("POSTBACKS", now))
+        purge("lab_results", LabResult, LabResult.run_at < _ago("LAB", now))
 
         old_lessons = list(s.scalars(select(Lesson.id).order_by(Lesson.created_at.desc()).offset(KEEP_LESSONS)))
         out["lessons"] = len(old_lessons)

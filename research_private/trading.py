@@ -215,3 +215,70 @@ def _protect(user_id, acct_id, kite, t: Ticket):
     except Exception as e:
         _audit(user_id, acct_id, "error", {"stop_loss": t.stop_loss}, {"error": str(e)}, t.source)
         return {"error": f"Entry placed but stop-loss failed: {e} — set it manually in Kite"}
+
+
+# ------------------------------------------------------------------ Autopilot (owner-enabled, capped)
+def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime | None = None) -> str:
+    """Autopilot entry order on the admin's own account. Same checks as a manual order (server switch,
+    account switch, risk limits, circuit band, daily order count), market hours only, no confirm step:
+    the owner switched the Autopilot's live mode on explicitly and it is capped by its own pot and limits."""
+    with Session() as s:
+        acct = s.get(KiteAccount, account_id)
+    if not ksettings.KITE_ALLOW_ORDERS or not acct or not acct.trading_enabled:
+        raise TradeRefused("Trading is switched off (server or account)")
+    if not market_open(now):
+        raise TradeRefused("Autopilot only trades during market hours")
+    key = f"{t.exchange}:{t.symbol}"
+    quote = kite.quote([key]).get(key, {})
+    if not quote:
+        raise TradeRefused(f"No quote for {key}")
+    equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
+    problems = risk_problems(t, acct, quote, equity, now)
+    if problems:
+        _audit(owner_id, account_id, "refused", asdict(t), {"problems": problems}, t.source)
+        raise TradeRefused("; ".join(problems))
+    params = dict(variety="regular", exchange=t.exchange, tradingsymbol=t.symbol, transaction_type=t.side,
+                  quantity=t.qty, product=t.product, order_type=t.order_type, validity="DAY", tag="kamao-auto")
+    if t.order_type == "LIMIT":
+        params["price"] = t.price
+    else:
+        params["market_protection"] = -1
+    try:
+        order_id = kite.place_order(**params)
+    except Exception as e:
+        _audit(owner_id, account_id, "error", params, {"error": str(e)}, t.source)
+        raise TradeRefused(f"Zerodha rejected the order: {e}") from e
+    _audit(owner_id, account_id, "place", params, {"order_id": order_id}, t.source)
+    return str(order_id)
+
+
+def auto_protect(account_id: int, owner_id: int, kite, t: Ticket) -> dict:
+    """Exchange-side stop after the entry fills: GTT (with target) for delivery, SL order for intraday."""
+    return _protect(owner_id, account_id, kite, t)
+
+
+def auto_exit(account_id: int, owner_id: int, kite, symbol: str, qty: int, product: str, stop_ref: str | None,
+              price: float | None = None, source: str = "autopilot") -> str:
+    """Close an Autopilot position: remove its stop (GTT or SL order) first, then sell. Exits are always
+    allowed (even after a kill switch) so positions are never left without management."""
+    if stop_ref:
+        try:
+            if product == "CNC":
+                kite.delete_gtt(int(stop_ref))
+            else:
+                kite.cancel_order(variety="regular", order_id=stop_ref)
+        except Exception as e:                        # already triggered / gone: carry on with the sell
+            _audit(owner_id, account_id, "error", {"cancel_stop": stop_ref}, {"error": str(e)}, source)
+    params = dict(variety="regular", exchange="NSE", tradingsymbol=symbol, transaction_type="SELL", quantity=qty,
+                  product=product, validity="DAY", tag="kamao-auto")
+    if price:
+        params.update(order_type="LIMIT", price=round(price, 1))
+    else:
+        params.update(order_type="MARKET", market_protection=-1)
+    try:
+        oid = kite.place_order(**params)
+    except Exception as e:
+        _audit(owner_id, account_id, "error", params, {"error": str(e)}, source)
+        raise TradeRefused(f"Exit order rejected: {e}") from e
+    _audit(owner_id, account_id, "place", params, {"order_id": oid}, source)
+    return str(oid)

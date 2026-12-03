@@ -200,6 +200,83 @@ class Recommendation(Base):
     __table_args__ = (UniqueConstraint("run_on", "horizon", "symbol"),)
 
 
+class LabResult(Base):
+    """One backtest of one strategy (after Zerodha charges and slippage). The newest per strategy decides
+    whether the Autopilot may use real money on it."""
+    __tablename__ = "lab_results"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    strategy: Mapped[str] = mapped_column(String(48), index=True)
+    style: Mapped[str] = mapped_column(String(16))                    # swing | momentum | intraday | btst
+    passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict)          # in-sample and out-of-sample stats
+    note: Mapped[str | None] = mapped_column(Text)
+
+
+class Screen(Base):
+    """A screener built in the app (Chartink-style conditions on daily indicators)."""
+    __tablename__ = "screens"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    conditions: Mapped[list] = mapped_column(JSON, default=list)       # [{"left","op","right","mult"}]
+    active: Mapped[bool] = mapped_column(Boolean, default=True)         # feeds the daily scans
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_run_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    last_symbols: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class AutoState(Base):
+    """The Autopilot's settings and running state (one row). Hard limits live here and in code; the
+    learning loop never changes them."""
+    __tablename__ = "auto_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int | None] = mapped_column(Integer)             # the admin's own Zerodha account
+    paper_on: Mapped[bool] = mapped_column(Boolean, default=True)
+    live_on: Mapped[bool] = mapped_column(Boolean, default=False)
+    pot: Mapped[float] = mapped_column(Float, default=50000.0)
+    live_fraction: Mapped[float] = mapped_column(Float, default=0.10)  # share of the pot real orders may use
+    risk_per_trade_pct: Mapped[float] = mapped_column(Float, default=0.5)
+    max_positions: Mapped[int] = mapped_column(Integer, default=5)
+    max_per_stock_pct: Mapped[float] = mapped_column(Float, default=20.0)
+    daily_loss_pct: Mapped[float] = mapped_column(Float, default=3.0)
+    max_drawdown_pct: Mapped[float] = mapped_column(Float, default=10.0)
+    styles: Mapped[list] = mapped_column(JSON, default=lambda: ["swing", "momentum", "intraday", "btst"])
+    halted_until: Mapped[dt.date | None] = mapped_column(Date)           # daily stop: no new trades until then
+    halted_reason: Mapped[str | None] = mapped_column(Text)
+    live_killed: Mapped[bool] = mapped_column(Boolean, default=False)   # drawdown stop: needs you to re-enable
+    peak_equity: Mapped[dict] = mapped_column(JSON, default=dict)        # {"paper": n, "live": n}
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AutoPosition(Base):
+    """A paper or real Autopilot trade, from entry to exit, with charges."""
+    __tablename__ = "auto_positions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(8), index=True)            # paper | live
+    style: Mapped[str] = mapped_column(String(16))
+    strategy: Mapped[str] = mapped_column(String(48))
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    product: Mapped[str] = mapped_column(String(4))                     # CNC | MIS
+    qty: Mapped[int] = mapped_column(Integer)
+    entry: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float | None] = mapped_column(Float)
+    opened_on: Mapped[dt.date] = mapped_column(Date, index=True)
+    opened_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    exit_by: Mapped[dt.date] = mapped_column(Date)                      # time exit (same day for intraday)
+    status: Mapped[str] = mapped_column(String(10), default="open")    # pending | open | closed | cancelled
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    exit_reason: Mapped[str | None] = mapped_column(String(16))        # target | stop | time | rebalance | manual
+    closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    gross_pnl: Mapped[float | None] = mapped_column(Float)
+    charges: Mapped[float | None] = mapped_column(Float)
+    pnl: Mapped[float | None] = mapped_column(Float)
+    order_id: Mapped[str | None] = mapped_column(String(32))
+    stop_ref: Mapped[str | None] = mapped_column(String(32))            # GTT id or SL order id (live)
+    reco_id: Mapped[int | None] = mapped_column(Integer)
+    note: Mapped[str | None] = mapped_column(Text)
+
+
 class ArmState(Base):
     """Learned weight per strategy variant (multiplicative weights on realised R-multiples)."""
     __tablename__ = "arm_state"
