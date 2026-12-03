@@ -269,6 +269,13 @@ def review(provider: llm.Provider, rec: dict, items: list[str], lessons: list[st
         return None
 
 
+# Values a trade plan and score can't do without, and values that are simply neutral when unknown
+# (e.g. the 200-day trend of a stock listed less than ~11 months ago).
+ESSENTIAL = ("close", "atr", "atr_pct", "low10", "sma50", "sma150", "sma200", "hi52", "lo52", "rsi14",
+             "vol_ratio", "rs_rank_3m", "rs_rank_6m")
+NEUTRAL_IF_MISSING = ("sma200_slope", "rs_3m", "rs_6m", "ret_1m", "ret_3m", "ret_6m", "value_cr")
+
+
 # ------------------------------------------------------------------ run
 def build(table: pd.DataFrame, fc: pd.DataFrame | None, sents: dict, events: dict, gov: dict,
           weights: dict, equity: float, risk_pct: float, max_value: float, held: set[str], top_n: int = TOP_N) -> dict:
@@ -277,6 +284,13 @@ def build(table: pd.DataFrame, fc: pd.DataFrame | None, sents: dict, events: dic
     lists = {"short": [], "long": []}
     for row in table.to_dict("records"):
         row = scanner.clean(row)                      # NaN (e.g. no fundamentals) -> None
+        missing = [k for k in ESSENTIAL if row.get(k) is None]
+        if missing:                                   # e.g. a very recent listing: can't plan a trade safely
+            log.info("%s skipped: no value for %s", row.get("symbol"), ", ".join(missing))
+            continue
+        for k in NEUTRAL_IF_MISSING:                  # not knowable yet (short history): treat as neutral
+            if row.get(k) is None:
+                row[k] = 0.0
         for horizon in ("short", "long"):
             keys = row[f"{horizon}_setups"]
             if not keys and not (row["lists"] and (horizon == "short" or row["close"] > row["sma200"])):

@@ -140,3 +140,20 @@ def test_pasted_chartink_and_screener_lists():
     prices, bench = universe()
     table = scanner.scan(prices, bench, lists={"My list": {"NOISE3"}})
     assert "My list" in table.set_index("symbol").loc["NOISE3", "lists"]
+
+
+def test_recent_listing_and_missing_values_do_not_break_the_scan():
+    """Regression: a stock with ~215 sessions had no 200-day slope (None) and crashed scoring."""
+    prices, bench = universe()
+    prices["NEWLIST"] = _frame(prices["LEADER"].close.values[-215:], seed=5)     # too short: not scanned
+    prices["YOUNG"] = _frame(prices["LEADER"].close.values[-235:], seed=6)       # just enough history
+    out = recommend.run(use_llm=False, use_forecast=False, prices=prices, bench=bench, today=dt.date(2026, 12, 4))
+    assert "NEWLIST" not in out["short"] + out["long"] and out["candidates"] > 0
+    table = scanner.scan(prices, bench)
+    row = table.set_index("symbol").loc["LEADER"].to_dict()
+    row.update(symbol="LEADER", sma200_slope=float("nan"), rs_6m=float("nan"), atr=float("nan"))
+    lists = recommend.build(pd.DataFrame([row]), None, {}, {}, {}, {}, 0.0, 1.0, 1e9, set())
+    assert lists == {"short": [], "long": []}                                    # missing ATR: skipped, no crash
+    row["atr"] = 2.0
+    lists = recommend.build(pd.DataFrame([row]), None, {}, {}, {}, {}, 0.0, 1.0, 1e9, set())
+    assert lists["long"] and lists["long"][0]["facts"]["rs_6m"] == 0.0           # unknown -> neutral, still scored
