@@ -1,7 +1,10 @@
 # Kamao: working rules
 
-Research platform for Indian listed companies (NSE/BSE). The public site shows facts from exchange
+Research platform for Indian listed companies (NSE/BSE). The members' site shows facts from exchange
 disclosures; the owner's private research (Kite data, scoring, prediction engine) never reaches it.
+The members' site is invitation-only (owner decision, Dec 2026): every page except login, `/invite/*` and
+`/privacy` needs a signed-in account (`members_only` in `invplat/web/app.py`), no self sign-up, noindex.
+Don't add public pages or a sign-up form without the owner saying so. Invitation tokens are stored hashed only.
 
 ## Compliance rules (do not relax without the owner saying so explicitly)
 - We are NOT a SEBI-registered RA/IA. Public pages, AI summaries and emails must never contain buy/sell/hold

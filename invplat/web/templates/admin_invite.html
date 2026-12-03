@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block title %}Invitation created · Admin · {{ site }}{% endblock %}{% block body %}
+<h1>Admin</h1>{% include "_admin_nav.html" %}
+<section class="card"><h2>Invitation for {{ inv.email }}</h2>
+<p>{{ 'Admin' if inv.is_admin else 'Member' }} · works once · expires {{ inv.expires_at|ist }}</p>
+<div class="copyrow"><input id="invite-url" value="{{ url }}" readonly><button class="btn" data-copy="#invite-url">Copy link</button></div>
+<p><a class="btn ghost" href="{{ mailto }}">Send by email</a> <a class="btn ghost" href="{{ whatsapp }}" target="_blank" rel="noopener">Send on WhatsApp</a></p>
+<p class="small muted">This link is shown only now; it isn't stored, only a fingerprint of it. If it gets lost, create a new invitation for the same email.</p>
+<p><a href="/admin/people">← Back to people</a></p></section>{% endblock %}

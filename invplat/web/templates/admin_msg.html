@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block title %}{{ title }} · Admin · {{ site }}{% endblock %}{% block body %}
+<h1>Admin</h1>{% include "_admin_nav.html" %}
+<section class="card"><h2>{{ title }}</h2><p>{{ msg }}</p>
+{% if secret %}<div class="copyrow"><input id="secret" value="{{ secret }}" readonly><button class="btn" data-copy="#secret">Copy</button></div>
+<p class="small muted">Shown once. It isn't saved anywhere you can look it up again.</p>{% endif %}
+<p><a href="{{ back }}">← Back</a></p></section>{% endblock %}

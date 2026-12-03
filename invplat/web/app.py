@@ -1,22 +1,28 @@
-"""Public site: FastAPI + server-rendered templates.
+"""Members' site: FastAPI + server-rendered templates. Invitation-only: every page except sign-in,
+invitation acceptance and the privacy notice needs a signed-in account. There is no self sign-up.
 Run: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000"""
 from __future__ import annotations
 import datetime as dt
 import re
 import secrets
+import threading
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from urllib.parse import quote
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, func, or_, select
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from .. import invites
 from .. import security as sec
 from .. import settings
-from ..db import (AgentRun, BoardRole, Company, Consent, Deal, Event, Filing, Financial, News, Person,
-                  Session, Summary, User, Watch, counts, init_db)
+from ..db import (AdminAudit, AgentRun, BoardRole, Company, Consent, Deal, Event, Filing, Financial, News,
+                  Person, Session, Summary, User, Watch, counts, init_db)
 
 HERE = Path(__file__).parent
 NOTICE_VERSION = settings.NOTICE_VERSION
@@ -30,6 +36,38 @@ async def lifespan(_app):
 
 
 app = FastAPI(title=settings.SITE_NAME, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+# Pages anyone may open: signing in (incl. second factor and forced password change), accepting an
+# invitation, and the privacy notice people agree to when accepting one. Everything else needs an account.
+OPEN_PATHS = {"/login", "/login/mfa", "/mfa/setup", "/password", "/privacy", "/healthz", "/robots.txt",
+              "/logout", "/signup"}
+OPEN_PREFIXES = ("/static/", "/invite/")
+
+
+def _signed_in(session) -> bool:
+    uid = session.get("uid")
+    if not uid:
+        return False
+    with Session() as s:
+        u = s.get(User, uid)
+        return bool(u and not u.disabled and session.get("ep") == (u.session_epoch or 0))
+
+
+async def members_only(request: Request, call_next):
+    path = request.url.path
+    if path in OPEN_PATHS or path.startswith(OPEN_PREFIXES):
+        return await call_next(request)
+    if not await run_in_threadpool(_signed_in, request.session):
+        request.session.pop("uid", None)
+        if request.method == "GET":
+            nxt = sec.safe_next(path + (f"?{request.url.query}" if request.url.query else ""))
+            return RedirectResponse("/login" + (f"?next={quote(nxt)}" if nxt != "/" else ""), status_code=303)
+        return PlainTextResponse("Please log in", status_code=401)
+    return await call_next(request)
+
+
+# Added before SessionMiddleware so it runs inside it (it needs the session).
+app.add_middleware(BaseHTTPMiddleware, dispatch=members_only)
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY, same_site="lax",
                    https_only=settings.COOKIE_SECURE, max_age=14 * 86400, session_cookie="kamao_session")
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -55,7 +93,8 @@ async def security_headers(request: Request, call_next):
     h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     h.setdefault("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; "
                                             "script-src 'self'; frame-ancestors 'none'; form-action 'self'")
-    if request.url.path.startswith(("/login", "/mfa", "/account", "/admin", "/signup")):
+    h["X-Robots-Tag"] = "noindex, nofollow"          # members-only: keep it out of search engines
+    if request.url.path.startswith(("/login", "/mfa", "/account", "/admin", "/invite", "/password")):
         h["Cache-Control"] = "no-store"
     return resp
 
@@ -71,7 +110,7 @@ def current_user(request: Request, s=Depends(db)) -> User | None:
     if not uid:
         return None
     u = s.get(User, uid)
-    if not u or request.session.get("ep") != (u.session_epoch or 0):   # revoked ("log out everywhere")
+    if not u or u.disabled or request.session.get("ep") != (u.session_epoch or 0):   # revoked or switched off
         request.session.clear()
         return None
     return u
@@ -107,6 +146,11 @@ def start_session(request: Request, u: User, mfa: bool):
     request.session["ep"] = u.session_epoch or 0
     if mfa:
         request.session["mfa_at"] = dt.datetime.now(dt.timezone.utc).timestamp()
+    with Session() as s2:
+        row = s2.get(User, u.id)
+        if row:
+            row.last_login_at = dt.datetime.now(dt.timezone.utc)
+            s2.commit()
 
 
 def governance_flags(s, isin: str) -> list[str]:
@@ -218,42 +262,62 @@ def privacy(request: Request, user=Depends(current_user)):
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-@app.get("/signup", response_class=HTMLResponse)
-def signup_form(request: Request, user=Depends(current_user)):
-    return render(request, "signup.html", user, error=None)
-
-
+@app.get("/signup")
 @app.post("/signup")
-def signup(request: Request, email: str = Form(...), password: str = Form(...), name: str = Form(""),
-           consent_account: str = Form(""), consent_alerts: str = Form(""), token: str = Form(""),
-           s=Depends(db)):
-    check_csrf(request, token)
-    throttle(f"signup:{client_ip(request)}", limit=10, window=3600)
-    email = email.strip().lower()
+def signup_closed():
+    """No self sign-up: accounts are by invitation only."""
+    return RedirectResponse("/login?invite_only=1", status_code=303)
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots():
+    return "User-agent: *\nDisallow: /\n"
+
+
+@app.get("/invite/{token}", response_class=HTMLResponse)
+def invite_form(request: Request, token: str):
+    throttle(f"invite:ip:{client_ip(request)}", limit=60, window=600)
+    inv = invites.find(token)
+    if not inv:
+        return render(request, "invite.html", None, inv=None, token="", error=None)
+    request.session.clear()                       # a different person's session must not carry over
+    return render(request, "invite.html", None, inv=inv, token=token, error=None)
+
+
+@app.post("/invite/{token}")
+def invite_accept(request: Request, token: str, name: str = Form(""), password: str = Form(""),
+                  confirm: str = Form(""), consent_account: str = Form(""), consent_alerts: str = Form(""),
+                  csrf_token: str = Form("", alias="token")):
+    check_csrf(request, csrf_token)
+    throttle(f"invite:ip:{client_ip(request)}", limit=60, window=600)
+    inv = invites.find(token)
     err = None
-    if not EMAIL.match(email) or len(email) > 254:
-        err = "Enter a valid email address."
-    elif (pw_err := sec.password_problem(password)):
-        err = pw_err
+    if not inv:
+        err = "This invitation link has expired or was already used. Ask the admin for a new one."
+    elif password != confirm:
+        err = "The passwords don't match."
     elif consent_account != "yes":
-        err = "Please accept the privacy notice to create an account."
-    elif s.scalar(select(User.id).where(User.email == email)):
-        err = "An account with this email already exists."
+        err = "Please accept the privacy notice to create your account."
+    if not err:
+        try:
+            u = invites.accept(token, name, password, consent_alerts == "yes")
+        except invites.InviteError as e:
+            err = str(e)
     if err:
-        return render(request, "signup.html", None, error=err)
-    u = User(email=email, name=name.strip()[:120] or None, password_hash=sec.hash_password(password))
-    s.add(u)
-    s.flush()
-    s.add(Consent(user_id=u.id, purpose="account", notice_version=NOTICE_VERSION, granted=True))
-    s.add(Consent(user_id=u.id, purpose="email_alerts", notice_version=NOTICE_VERSION, granted=consent_alerts == "yes"))
-    s.commit()
+        return render(request, "invite.html", None, inv=inv, token=token if inv else "", error=err)
+    if u.is_admin:                                # admins set up the authenticator before anything else
+        request.session.clear()
+        request.session.update(pending_uid=u.id, pending_at=_now(), next="/admin")
+        return RedirectResponse("/mfa/setup", status_code=303)
     start_session(request, u, mfa=False)
-    return RedirectResponse("/account", status_code=303)
+    return RedirectResponse("/", status_code=303)
 
 
 @app.get("/login", response_class=HTMLResponse)
-def login_form(request: Request, user=Depends(current_user)):
-    return render(request, "login.html", user, error=None)
+def login_form(request: Request, next: str = "/", invite_only: int = 0, user=Depends(current_user)):
+    if user:
+        return RedirectResponse(sec.safe_next(next), status_code=303)
+    return render(request, "login.html", None, error=None, next=sec.safe_next(next), invite_only=invite_only)
 
 
 @app.post("/login")
@@ -264,8 +328,8 @@ def login(request: Request, email: str = Form(...), password: str = Form(...), t
     throttle(f"login:ip:{client_ip(request)}", limit=30, window=600)
     throttle(f"login:acct:{email}", limit=8, window=600)
     u = s.scalar(select(User).where(User.email == email))
-    if not sec.verify_password(password, u.password_hash if u else None):
-        return render(request, "login.html", None, error="Email or password is incorrect.")
+    if not sec.verify_password(password, u.password_hash if u else None) or u.disabled:
+        return render(request, "login.html", None, error="Email or password is incorrect.", next=sec.safe_next(next))
     sec.throttle_clear(f"login:acct:{email}")
     if u.mfa_enabled or u.is_admin:
         # password OK, second factor pending: no "uid" in the session yet
@@ -287,7 +351,8 @@ def pending_user(request: Request, s) -> User | None:
     uid, at = request.session.get("pending_uid"), request.session.get("pending_at", 0)
     if not uid or _now() - at > PENDING_TTL_S:
         return None
-    return s.get(User, uid)
+    u = s.get(User, uid)
+    return None if u is None or u.disabled else u
 
 
 @app.get("/login/mfa", response_class=HTMLResponse)
@@ -528,16 +593,163 @@ def delete_account(request: Request, password: str = Form(""), token: str = Form
     s.delete(s.get(User, user.id))
     s.commit()
     request.session.clear()
-    return RedirectResponse("/?deleted=1", status_code=303)
+    return RedirectResponse("/login?deleted=1", status_code=303)
 
 
-# ------------------------------------------------------------------ admin
+# ------------------------------------------------------------------ admin console
+def _agents() -> dict:
+    from ..agents import company_master, digest, filings, flows, news
+    return {"companies": ("Company list", company_master.run), "filings": ("Filings (last day)", filings.run),
+            "news": ("News headlines", news.run), "flows": ("Bulk / block deals", flows.run),
+            "digest": ("AI summaries", digest.run)}
+
+
+_RUNNING: set[str] = set()
+_RUN_LOCK = threading.Lock()
+
+
+def _run_agent(name: str):
+    try:
+        _agents()[name][1]()
+    except Exception:                                  # agents record their own failures in AgentRun
+        pass
+    finally:
+        with _RUN_LOCK:
+            _RUNNING.discard(name)
+
+
+def _target(s, uid: int) -> User:
+    u = s.get(User, uid)
+    if not u:
+        raise HTTPException(404, "No such person")
+    return u
+
+
+def _admin_msg(request: Request, user: User, title: str, msg: str, secret: str | None = None, back: str = "/admin/people"):
+    return render(request, "admin_msg.html", user, title=title, msg=msg, secret=secret, back=back, tab="people")
+
+
 @app.get("/admin", response_class=HTMLResponse)
 def admin(request: Request, s=Depends(db), user=Depends(require_admin)):
     runs = s.scalars(select(AgentRun).order_by(AgentRun.started_at.desc()).limit(60)).all()
-    deals = s.scalar(select(func.count(Deal.id)))
-    return render(request, "admin.html", user, runs=runs, stats=counts(), deals=deals,
-                  users=s.scalar(select(func.count(User.id))))
+    last = {}
+    for r in s.scalars(select(AgentRun).order_by(AgentRun.started_at.desc()).limit(500)):
+        last.setdefault(r.agent, r)
+    agents = [(k, label, last.get(k), k in _RUNNING) for k, (label, _f) in _agents().items()]
+    people = s.scalar(select(func.count(User.id))) or 0
+    week = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+    active = s.scalar(select(func.count(User.id)).where(User.last_login_at >= week)) or 0
+    return render(request, "admin.html", user, tab="overview", runs=runs, agents=agents, stats=counts(),
+                  deals=s.scalar(select(func.count(Deal.id))), people=people, active=active,
+                  pending=len(invites.pending()), no_mfa=s.scalar(select(func.count(User.id)).where(
+                      User.is_admin.is_(True), User.mfa_enabled.is_(False))) or 0)
+
+
+@app.post("/admin/agents/{name}/run")
+def admin_run_agent(request: Request, name: str, background: BackgroundTasks, token: str = Form(""),
+                    s=Depends(db), user=Depends(require_admin)):
+    check_csrf(request, token)
+    if name not in _agents():
+        raise HTTPException(404)
+    with _RUN_LOCK:
+        if name in _RUNNING:
+            return RedirectResponse("/admin?busy=" + name, status_code=303)
+        _RUNNING.add(name)
+    invites.audit(s, user.email, "run_agent", name)
+    s.commit()
+    background.add_task(_run_agent, name)
+    return RedirectResponse("/admin?started=" + name, status_code=303)
+
+
+@app.get("/admin/people", response_class=HTMLResponse)
+def admin_people(request: Request, s=Depends(db), user=Depends(require_admin)):
+    people = s.scalars(select(User).order_by(User.is_admin.desc(), User.created_at)).all()
+    return render(request, "admin_people.html", user, tab="people", people=people, pending=invites.pending(),
+                  invite_days=settings.INVITE_DAYS, error=None)
+
+
+@app.post("/admin/invites", response_class=HTMLResponse)
+def admin_invite(request: Request, email: str = Form(""), name: str = Form(""), role: str = Form("member"),
+                 days: int = Form(0), token: str = Form(""), s=Depends(db), user=Depends(require_admin)):
+    check_csrf(request, token)
+    try:
+        inv, raw = invites.create(email, is_admin=role == "admin", name=name, created_by=user, days=days or None)
+    except invites.InviteError as e:
+        people = s.scalars(select(User).order_by(User.is_admin.desc(), User.created_at)).all()
+        return render(request, "admin_people.html", user, tab="people", people=people, pending=invites.pending(),
+                      invite_days=settings.INVITE_DAYS, error=str(e))
+    url = invites.link(raw)
+    text = (f"You're invited to {settings.SITE_NAME}. Open this link to create your account "
+            f"(valid until {inv.expires_at.strftime('%d %b %Y')}): {url}")
+    return render(request, "admin_invite.html", user, tab="people", inv=inv, url=url,
+                  mailto=f"mailto:{quote(inv.email)}?subject={quote('Your ' + settings.SITE_NAME + ' invitation')}"
+                         f"&body={quote(text)}",
+                  whatsapp="https://wa.me/?text=" + quote(text))
+
+
+@app.post("/admin/invites/{invite_id}/revoke")
+def admin_invite_revoke(request: Request, invite_id: int, token: str = Form(""), user=Depends(require_admin)):
+    check_csrf(request, token)
+    invites.revoke(invite_id, user)
+    return RedirectResponse("/admin/people", status_code=303)
+
+
+@app.post("/admin/people/{uid}/{action}", response_class=HTMLResponse)
+def admin_person_action(request: Request, uid: int, action: str, token: str = Form(""), s=Depends(db),
+                        user=Depends(require_admin)):
+    """One place for every per-person action, each audited. Nobody can lock themselves out by accident,
+    and there is always at least one active admin."""
+    check_csrf(request, token)
+    u = _target(s, uid)
+    me_ = u.id == user.id
+    admins = s.scalar(select(func.count(User.id)).where(User.is_admin.is_(True), User.disabled.is_(False))) or 0
+    if action in ("disable", "remove_admin", "delete") and me_:
+        return _admin_msg(request, user, "Not allowed", "You can't do that to your own account here.")
+    if action in ("disable", "remove_admin", "delete") and u.is_admin and not u.disabled and admins <= 1:
+        return _admin_msg(request, user, "Not allowed", "This is the last active admin. Make someone else an admin first.")
+    secret, msg, email = None, "", u.email
+    if action == "reset_password":
+        secret = secrets.token_urlsafe(12)
+        u.password_hash, u.must_change_password = sec.hash_password(secret), True
+        u.session_epoch = (u.session_epoch or 0) + 1
+        msg = (f"Temporary password for {u.email}. Give it to them in person or by phone. It works once: "
+               "after signing in they must choose their own.")
+    elif action == "reset_mfa":
+        u.mfa_enabled, u.mfa_secret_enc, u.mfa_last_step, u.recovery_hashes = False, None, None, []
+        u.session_epoch = (u.session_epoch or 0) + 1
+        msg = (f"Authenticator removed for {u.email}. " + ("As an admin they'll set up a new one at their next sign-in."
+               if u.is_admin else "They can set up a new one from their account page."))
+    elif action == "make_admin":
+        u.is_admin, u.session_epoch = True, (u.session_epoch or 0) + 1
+        msg = f"{u.email} is now an admin. They'll be asked to set up an authenticator at their next sign-in."
+    elif action == "remove_admin":
+        u.is_admin, u.session_epoch = False, (u.session_epoch or 0) + 1
+        msg = f"{u.email} is no longer an admin."
+    elif action == "disable":
+        u.disabled, u.session_epoch = True, (u.session_epoch or 0) + 1
+        msg = f"{u.email} can no longer sign in. Their data is kept; you can turn the account back on any time."
+    elif action == "enable":
+        u.disabled = False
+        msg = f"{u.email} can sign in again."
+    elif action == "sign_out":
+        u.session_epoch = (u.session_epoch or 0) + 1
+        msg = f"{u.email} is signed out on every device."
+    elif action == "delete":
+        s.execute(delete(Watch).where(Watch.user_id == u.id))
+        s.execute(delete(Consent).where(Consent.user_id == u.id))
+        s.delete(u)
+        msg = f"{email} and their watchlist and consent records were deleted."
+    else:
+        raise HTTPException(404)
+    invites.audit(s, user.email, action, email)
+    s.commit()
+    return _admin_msg(request, user, "Done", msg, secret=secret)
+
+
+@app.get("/admin/activity", response_class=HTMLResponse)
+def admin_activity(request: Request, s=Depends(db), user=Depends(require_admin)):
+    rows = s.scalars(select(AdminAudit).order_by(AdminAudit.at.desc()).limit(200)).all()
+    return render(request, "admin_activity.html", user, tab="activity", rows=rows)
 
 
 @app.get("/healthz")

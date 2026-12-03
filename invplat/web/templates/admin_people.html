@@ -1,0 +1,34 @@
+{% extends "base.html" %}{% block title %}People · Admin · {{ site }}{% endblock %}{% block body %}
+{% macro act(p, action, label, cls='ghost', confirm='') %}<form method="post" action="/admin/people/{{ p.id }}/{{ action }}" class="inline"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}><input type="hidden" name="token" value="{{ csrf }}"><button class="btn {{ cls }} small-btn">{{ label }}</button></form>{% endmacro %}
+<h1>Admin</h1>{% include "_admin_nav.html" %}
+{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+<section class="card" id="invite"><h2>Invite someone</h2>
+<form method="post" action="/admin/invites" class="row"><input type="hidden" name="token" value="{{ csrf }}">
+<label>Email<input name="email" type="email" required></label>
+<label>Name (optional)<input name="name"></label>
+<label>Role<select name="role"><option value="member">Member</option><option value="admin">Admin</option></select></label>
+<label>Valid for<select name="days"><option value="1">1 day</option><option value="3">3 days</option><option value="{{ invite_days }}" selected>{{ invite_days }} days</option><option value="14">14 days</option><option value="30">30 days</option></select></label>
+<button class="btn">Create invitation link</button></form>
+<p class="small muted">You get a one-time link to send by email or WhatsApp. The person sets their own password; admins also set up an authenticator.</p></section>
+
+{% if pending %}<h2>Open invitations</h2>
+<table class="tbl"><thead><tr><th>Email</th><th>Role</th><th>Created</th><th>Expires</th><th></th></tr></thead><tbody>
+{% for i in pending %}<tr><td>{{ i.email }}</td><td>{{ 'Admin' if i.is_admin else 'Member' }}</td><td>{{ i.created_at|ist }}</td><td>{{ i.expires_at|ist }}</td>
+<td><form method="post" action="/admin/invites/{{ i.id }}/revoke" class="inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost small-btn">Revoke</button></form></td></tr>{% endfor %}</tbody></table>
+<p class="small muted">Lost a link? Create a new invitation for the same email; the old link stops working.</p>{% endif %}
+
+<h2>People ({{ people|length }})</h2>
+<div class="scroll"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th>Authenticator</th><th>Last sign-in</th><th>Joined</th><th>Actions</th></tr></thead><tbody>
+{% for p in people %}<tr class="{{ 'past' if p.disabled }}"><td><b>{{ p.name or '—' }}</b><br><span class="small">{{ p.email }}</span>{% if p.id == user.id %} <span class="tag">you</span>{% endif %}{% if p.disabled %} <span class="tag t-pledge">switched off</span>{% endif %}{% if p.must_change_password %} <span class="tag">temp password</span>{% endif %}</td>
+<td>{{ 'Admin' if p.is_admin else 'Member' }}</td><td>{{ 'On' if p.mfa_enabled else 'Off' }}</td>
+<td class="nowrap">{{ p.last_login_at|ist if p.last_login_at else 'never' }}</td><td class="nowrap">{{ p.created_at|ist }}</td>
+<td class="actions">
+{{ act(p, 'reset_password', 'Reset password', confirm='Give ' ~ p.email ~ ' a new one-time password? Their current password stops working.') }}
+{% if p.mfa_enabled %}{{ act(p, 'reset_mfa', 'Reset authenticator', confirm='Remove the authenticator for ' ~ p.email ~ '? Use this if they lost their phone.') }}{% endif %}
+{{ act(p, 'sign_out', 'Sign out everywhere') }}
+{% if p.id != user.id %}
+{% if p.is_admin %}{{ act(p, 'remove_admin', 'Remove admin') }}{% else %}{{ act(p, 'make_admin', 'Make admin', confirm='Give ' ~ p.email ~ ' full admin access?') }}{% endif %}
+{% if p.disabled %}{{ act(p, 'enable', 'Switch on') }}{% else %}{{ act(p, 'disable', 'Switch off', 'danger', 'Stop ' ~ p.email ~ ' from signing in? You can switch them back on later.') }}{% endif %}
+{{ act(p, 'delete', 'Delete', 'danger', 'Permanently delete ' ~ p.email ~ ' and their watchlist? This cannot be undone.') }}
+{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

@@ -1,4 +1,24 @@
 {% extends "base.html" %}{% block title %}Admin · {{ site }}{% endblock %}{% block body %}
-<h1>Agent health</h1><p>{{ users }} users · {{ stats.companies }} companies · {{ stats.filings }} filings · {{ stats.news }} news · {{ deals }} deals (private)</p>
+<h1>Admin</h1>{% include "_admin_nav.html" %}
+{% if request.query_params.get('started') %}<p class="note">Started <b>{{ request.query_params.get('started') }}</b> in the background. Refresh in a minute to see the result below.</p>{% endif %}
+{% if request.query_params.get('busy') %}<p class="note">{{ request.query_params.get('busy') }} is already running.</p>{% endif %}
+{% if no_mfa %}<p class="err">{{ no_mfa }} admin account(s) haven't set up an authenticator yet; they'll be asked at their next sign-in.</p>{% endif %}
+<ul class="kpis">
+<li><b>{{ people }}</b><span>people</span><a href="/admin/people">Manage</a></li>
+<li><b>{{ active }}</b><span>signed in this week</span></li>
+<li><b>{{ pending }}</b><span>open invitations</span><a href="/admin/people#invite">Invite someone</a></li>
+<li><b>{{ "{:,}".format(stats.companies) }}</b><span>companies</span></li>
+<li><b>{{ "{:,}".format(stats.filings) }}</b><span>filings</span></li>
+<li><b>{{ "{:,}".format(stats.news) }}</b><span>headlines</span></li>
+</ul>
+<h2>Data agents</h2>
+<table class="tbl"><thead><tr><th>Agent</th><th>Last run</th><th>Result</th><th></th></tr></thead><tbody>
+{% for key, label, r, running in agents %}<tr class="{{ 'bad' if r and not r.ok else '' }}"><td>{{ label }}</td>
+<td>{{ r.started_at|ist if r else 'never' }}</td>
+<td class="small">{% if running %}running…{% elif r %}{{ '✓' if r.ok else '✗' }} {{ r.rows }} rows {{ r.message or '' }}{% endif %}</td>
+<td><form method="post" action="/admin/agents/{{ key }}/run" class="inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost small-btn" {{ 'disabled' if running }}>Run now</button></form></td></tr>{% endfor %}</tbody></table>
+<p class="small muted">Agents also run on their own schedule. "Run now" is for when you want fresh data immediately.</p>
+<details><summary>Recent agent runs ({{ runs|length }})</summary>
 <table class="tbl"><thead><tr><th>Agent</th><th>Started</th><th>Rows</th><th>OK</th><th>Message</th></tr></thead><tbody>
-{% for r in runs %}<tr class="{{ '' if r.ok else 'bad' }}"><td>{{ r.agent }}</td><td>{{ r.started_at|ist }}</td><td>{{ r.rows }}</td><td>{{ '✓' if r.ok else '✗' }}</td><td class="small">{{ r.message or '' }}</td></tr>{% endfor %}</tbody></table>{% endblock %}
+{% for r in runs %}<tr class="{{ '' if r.ok else 'bad' }}"><td>{{ r.agent }}</td><td>{{ r.started_at|ist }}</td><td>{{ r.rows }}</td><td>{{ '✓' if r.ok else '✗' }}</td><td class="small">{{ r.message or '' }}</td></tr>{% endfor %}</tbody></table></details>
+{% endblock %}

@@ -118,8 +118,9 @@ def test_installer_creates_site_admin_before_private_admin():
     sh = (ROOT / "deploy/install.sh").read_text()
     body = sh[sh.index("\nmain() {"):]
     assert body.index("site_admin") < body.index("private_admin") and "start_services" in body
-    assert "invplat.cli create-admin" in sh and "--password-stdin" in sh
-    assert 'grep -q "^Site admin:" "$CREDS"' in sh                     # re-runs never reset the password
+    assert "invplat.cli invite \"$email\" --admin" in sh              # invitation link, no password to pass around
+    assert 'grep -q "^Site admin" "$CREDS"' in sh                      # re-runs never issue a second one
+    assert 'ln -sf "$KAMAO_DIR/deploy/admin.sh" /usr/local/bin/kamao-admin' in sh
 
 
 def test_generated_config_passes_production_checks(repo):
@@ -138,7 +139,8 @@ def test_every_setting_the_code_reads_is_rendered_or_optional():
     keys |= {f"{p}_{s}" for p in ("ANTHROPIC", "GEMINI", "OPENAI") for s in ("API_KEY", "MODEL")}
     optional = {"CLAUDE_MODEL", "STOCKAGENT_DATA", "NEWS_FEEDS", "FETCH_MIN_INTERVAL", "USER_AGENT", "MAX_ATTACHMENT_MB",
                 "ATTACHMENT_HOSTS", "ADMIN_MFA_MAX_AGE_H", "DATA_DIR", "PRIVATE_DATA_DIR", "PRIVATE_DATABASE_URL",
-                "PRIVATE_PORT", "KAMAO_TESTING", "KAMAO_ADMIN_PASSWORD"}         # safe defaults / set by compose
+                "PRIVATE_PORT", "KAMAO_TESTING", "KAMAO_ADMIN_PASSWORD",
+                "INVITE_DAYS", "SITE_URL"}         # safe defaults (SITE_URL comes from DOMAIN) / set by compose
     rendered = set(render_env.PUBLIC) | set(render_env.PRIVATE)
     missing = keys - rendered - optional
     assert not missing, f"settings read by code but not written by the installer: {sorted(missing)}"
@@ -165,7 +167,7 @@ def test_installer_keeps_passwords_out_of_logs_and_process_list():
     stack = (ROOT / "deploy/linode-stackscript.sh").read_text()
     assert 'cat "$CREDS"' not in sh                                    # output is tee'd into the install log
     assert "KAMAO_ADMIN_PASSWORD" not in sh                            # not via -e / env (visible in ps, inspect)
-    assert sh.count("--password-stdin") == 2                           # site + private admins
+    assert sh.count("--password-stdin") == 1                           # private admin (site admin: invitation)
     for script in (sh, stack):
         assert "chmod 600 /var/log/kamao-install.log" in script
         assert script.index("chmod 600 /var/log/kamao-install.log") < script.index("tee -a /var/log/kamao-install.log")
@@ -210,7 +212,7 @@ def test_server_commands_are_executable_in_git():
     import subprocess
     out = subprocess.run(["git", "ls-files", "-s", "deploy", "ops"], cwd=ROOT, capture_output=True, text=True).stdout
     modes = {line.split()[-1]: line.split()[0] for line in out.splitlines()}
-    for f in ("deploy/update.sh", "deploy/breakglass.sh", "deploy/install.sh", "ops/backup.sh"):
+    for f in ("deploy/update.sh", "deploy/breakglass.sh", "deploy/install.sh", "deploy/admin.sh", "ops/backup.sh"):
         assert modes[f] == "100755", f
     sh = (ROOT / "deploy/install.sh").read_text()
     assert sh.index('chmod 755 "$KAMAO_DIR/deploy/update.sh"') < sh.index("/usr/local/bin/kamao-update")

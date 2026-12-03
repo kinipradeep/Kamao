@@ -152,6 +152,37 @@ class User(Base):
     recovery_hashes: Mapped[list] = mapped_column(JSON, default=list)  # HMAC-SHA256 of one-time codes
     session_epoch: Mapped[int] = mapped_column(Integer, default=0)     # bump to revoke all sessions
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)  # installer-generated password
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False)                # admin switched the account off
+    last_login_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    invited_by: Mapped[int | None] = mapped_column(Integer)
+
+
+class Invite(Base):
+    """Invitation-only accounts: an admin creates a one-time link for one email address.
+    Only the SHA-256 of the token is stored, so a database leak doesn't hand out working links."""
+    __tablename__ = "invites"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    name: Mapped[str | None] = mapped_column(String(120))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[int | None] = mapped_column(Integer)          # None = created on the server (CLI)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    used_by: Mapped[int | None] = mapped_column(Integer)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AdminAudit(Base):
+    """Every admin action (invites, resets, role and access changes, agent runs): who, what, when."""
+    __tablename__ = "admin_audit"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    actor: Mapped[str] = mapped_column(String(255))                  # admin email, or "server" for the CLI
+    action: Mapped[str] = mapped_column(String(48))
+    target: Mapped[str | None] = mapped_column(String(255))
+    detail: Mapped[str | None] = mapped_column(Text)
 
 
 class AuthAttempt(Base):
@@ -194,7 +225,8 @@ class AgentRun(Base):
 _NEW_USER_COLUMNS = {   # columns added after Phase 1; added in place on existing databases
     "mfa_enabled": "BOOLEAN DEFAULT FALSE", "mfa_secret_enc": "TEXT", "mfa_last_step": "INTEGER",
     "recovery_hashes": "JSON", "session_epoch": "INTEGER DEFAULT 0",
-    "must_change_password": "BOOLEAN DEFAULT FALSE",
+    "must_change_password": "BOOLEAN DEFAULT FALSE", "disabled": "BOOLEAN DEFAULT FALSE",
+    "last_login_at": "TIMESTAMP WITH TIME ZONE", "invited_by": "INTEGER",
 }
 
 

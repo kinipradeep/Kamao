@@ -2,7 +2,6 @@
 <section class="co-head"><div><h1>{{ c.name }}</h1>
 <p class="ids">{% if c.nse_symbol %}NSE: <b>{{ c.nse_symbol }}</b>{% endif %}{% if c.bse_code %} · BSE: <b>{{ c.bse_code }}</b>{% endif %} · ISIN <span class="mono">{{ c.isin }}</span>{% if c.industry %} · {{ c.industry }}{% endif %}{% if c.listing_date %} · Listed {{ c.listing_date.strftime('%d %b %Y') }}{% endif %}</p></div>
 {% if user %}<form method="post" action="/watch/{{ c.isin }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn {{ 'ghost' if watching else '' }}">{{ 'Watching ✓' if watching else '+ Watchlist' }}</button></form>{% endif %}</section>
-{% if not full %}<div class="gate">Sign up free to see the full dossier: board and KMP history, events, governance signals, 10-year financials and every filing. <a class="btn" href="/signup">Sign up</a></div>{% endif %}
 {% if full %}
 {% if flags %}<section class="flags"><h2>Governance signals</h2><ul>{% for f in flags %}<li>{{ f }}</li>{% endfor %}</ul><p class="muted small">Counts of exchange filings, shown for information. They are not ratings.</p></section>{% endif %}
 <div class="grid">

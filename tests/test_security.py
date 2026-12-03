@@ -25,8 +25,17 @@ def tok(c, path):
 
 
 def signup(c, email, pw=PW):
-    return c.post("/signup", data={"email": email, "password": pw, "consent_account": "yes",
-                                   "token": tok(c, "/signup")}, follow_redirects=False)
+    """Accounts are invitation-only: an invitation is created, then accepted in the browser."""
+    from invplat import invites
+    _inv, raw = invites.create(email)
+    return c.post(f"/invite/{raw}", data={"password": pw, "confirm": pw, "consent_account": "yes",
+                                          "token": tok(c, f"/invite/{raw}")}, follow_redirects=False)
+
+
+def signed_out(c, path):
+    """Not signed in: the members-only gate sends the browser to the login page."""
+    r = c.get(path, follow_redirects=False)
+    return r.status_code == 303 and r.headers["location"].startswith("/login")
 
 
 def login(c, email, pw=PW):
@@ -63,10 +72,10 @@ def test_admin_requires_mfa_enrolment_then_code_and_step_up():
     c = TestClient(app)
     assert signup(c, "admin@kamao.in").status_code == 303
     make_admin("admin@kamao.in")
-    assert c.get("/account").status_code == 401               # old session revoked by epoch bump
+    assert signed_out(c, "/account")               # old session revoked by epoch bump
     r = login(c, "admin@kamao.in")
     assert r.headers["location"] == "/mfa/setup"               # admin without MFA must enrol
-    assert c.get("/admin", follow_redirects=False).status_code == 401   # no session yet
+    assert signed_out(c, "/admin")   # no session yet
     page = c.get("/mfa/setup").text
     assert "data:image/svg+xml;base64," in page
     secret = secret_of("admin@kamao.in")
@@ -76,13 +85,13 @@ def test_admin_requires_mfa_enrolment_then_code_and_step_up():
     r = c.post("/mfa/setup", data={"code": enrol_code, "token": tok(c, "/mfa/setup")})
     codes = re.findall(r'<li class="mono">([0-9a-f-]+)</li>', r.text)
     assert len(codes) == 10
-    assert "Agent health" in c.get("/admin").text             # fresh MFA -> admin works
+    assert "Data agents" in c.get("/admin").text             # fresh MFA -> admin works
 
     # new device: password alone is not enough
     c2 = TestClient(app)
     r = login(c2, "admin@kamao.in")
     assert r.headers["location"] == "/login/mfa"
-    assert c2.get("/admin", follow_redirects=False).status_code == 401
+    assert signed_out(c2, "/admin")
     # replay of the code used at enrolment is rejected
     # (the exact code used: recomputing could cross a 30 s boundary and yield a fresh, valid code)
     r = c2.post("/login/mfa", data={"code": enrol_code, "token": tok(c2, "/login/mfa")})
@@ -90,7 +99,7 @@ def test_admin_requires_mfa_enrolment_then_code_and_step_up():
     # recovery code works exactly once
     r = c2.post("/login/mfa", data={"code": codes[0], "token": tok(c2, "/login/mfa")}, follow_redirects=False)
     assert r.status_code == 303
-    assert "Agent health" in c2.get("/admin").text
+    assert "Data agents" in c2.get("/admin").text
     c3 = TestClient(app)
     login(c3, "admin@kamao.in")
     r = c3.post("/login/mfa", data={"code": codes[0], "token": tok(c3, "/login/mfa")})
@@ -146,7 +155,7 @@ def test_login_throttle_and_logout_everywhere():
     login(a, "victim@kamao.in")
     login(b, "victim@kamao.in")
     a.post("/account/logout-everywhere", data={"token": tok(a, "/account")})
-    assert b.get("/account").status_code == 401                # other device's cookie is dead
+    assert signed_out(b, "/account")                # other device's cookie is dead
 
 
 def test_long_password_rejected_not_500():
@@ -232,7 +241,7 @@ def test_installer_created_admin_enrols_authenticator_at_first_login(monkeypatch
     c = TestClient(app)
     r = login(c, "owner@kamao.in", "installer generated pw 1")
     assert r.headers["location"] == "/mfa/setup"                       # first login -> authenticator setup
-    assert c.get("/admin", follow_redirects=False).status_code == 401  # nothing admin before enrolment
+    assert signed_out(c, "/admin")  # nothing admin before enrolment
     assert "data:image/svg+xml;base64," in c.get("/mfa/setup").text
     r = c.post("/mfa/setup", data={"code": code_for(secret_of("owner@kamao.in")), "token": tok(c, "/mfa/setup")})
     assert len(re.findall(r'<li class="mono">([0-9a-f-]+)</li>', r.text)) == 10
@@ -249,7 +258,7 @@ def test_installer_created_admin_enrols_authenticator_at_first_login(monkeypatch
     r = c.post("/password", data={"current": "installer generated pw 1", "new": "my own password 7",
                                   "confirm": "my own password 7", "token": tok(c, "/password")}, follow_redirects=False)
     assert r.headers["location"] == "/admin"
-    assert "Agent health" in c.get("/admin").text                     # MFA kept: no second prompt
+    assert "Data agents" in c.get("/admin").text                     # MFA kept: no second prompt
     assert login(TestClient(app), "owner@kamao.in", "installer generated pw 1").status_code == 200   # old one dead
 
     # installer re-run: exit code 3, password and authenticator untouched
@@ -294,7 +303,7 @@ def test_create_admin_rejects_weak_password_and_promotes_existing_user(monkeypat
     with pytest.raises(SystemExit) as e:                               # existing user: no password prompt
         cli.main(["create-admin", "member@kamao.in"])
     assert e.value.code == cli.EXISTS
-    assert c.get("/account").status_code == 401                        # promotion revokes old sessions
+    assert signed_out(c, "/account")                        # promotion revokes old sessions
     assert login(c, "member@kamao.in").headers["location"] == "/mfa/setup"
 
 
@@ -305,7 +314,7 @@ def test_root_reset_password_is_temporary(capsys):
     signup(c, "forgot@kamao.in")
     cli.main(["reset-password", "forgot@kamao.in"])
     temp = re.search(r"Temporary password for forgot@kamao.in: (\S+)", capsys.readouterr().out)[1]
-    assert c.get("/account").status_code == 401                        # signed out everywhere
+    assert signed_out(c, "/account")                        # signed out everywhere
     assert login(c, "forgot@kamao.in").status_code == 200              # old password dead
     assert login(c, "forgot@kamao.in", temp).status_code == 303
     assert c.get("/account", follow_redirects=False).headers["location"] == "/password"

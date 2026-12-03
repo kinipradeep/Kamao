@@ -41,6 +41,10 @@ def check_production_config():
     if problems:
         raise RuntimeError("Unsafe production config: " + "; ".join(problems))
 SITE_NAME = os.getenv("SITE_NAME", "FilingLens")          # placeholder brand
+DOMAIN = os.getenv("DOMAIN", "")
+# Base address used in invitation links (https://<DOMAIN> in production).
+SITE_URL = os.getenv("SITE_URL", f"https://{DOMAIN}" if DOMAIN and DOMAIN != "localhost" else "http://127.0.0.1:8000").rstrip("/")
+INVITE_DAYS = int(os.getenv("INVITE_DAYS", "7"))
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 DIGEST_MODEL = os.getenv("DIGEST_MODEL", "claude-haiku-5-5")
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "grievance@example.com")
