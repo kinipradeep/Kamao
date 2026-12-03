@@ -29,7 +29,7 @@ MIN_PRICE = float(os.getenv("SCAN_MIN_PRICE", "20"))
 MIN_VALUE_CR = float(os.getenv("SCAN_MIN_VALUE_CR", "5"))          # ₹ crore traded per day
 HISTORY_DAYS = 750
 UNIVERSE_FILE = settings.PRIVATE_DIR / "scan_universe.json"
-MIN_BARS = 210
+MIN_BARS = 230          # 200-day average + its 20-day slope need ~221 sessions
 ODD_SERIES = re.compile(r"-(BE|BZ|BL|SM|ST|GB|SG|IV|RR|TB|E\d|N\d|[A-Z]\d)$")
 
 
