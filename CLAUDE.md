@@ -42,6 +42,10 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   starts at 10% of the pot and moves only via the ladder; daily loss stop pauses entries, drawdown stop kills live until
   the owner re-arms. Every entry gets an exchange-side stop. Exits always run. It trades only the admin's own account,
   goes through `trading.py` risk checks and order audit, and learning/Kelly may shrink sizes but never raise limits.
+  Its decision engine (`decide.py`) weighs every candidate on all private evidence (lists, Chartink alerts, screens,
+  forecast, live-logged AI verdicts, setup records as of that day) into P(win) after costs and EV; it may skip or
+  shrink a trade, never enlarge it. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore
+  at EV >= 0. Training features must be point-in-time (no later results, no Chartink hits after the decision time).
 - Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
   model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).

@@ -94,11 +94,11 @@ def world(monkeypatch):
         s.commit()
 
 
-def reco(horizon, sym, entry, stop, target, score=70.0, flags=(), llm=None, hold=0):
+def reco(horizon, sym, entry, stop, target, score=70.0, flags=(), llm=None, hold=0, p_up=None):
     with Session() as s:
         s.add(Recommendation(run_on=DAY, horizon=horizon, rank=1, symbol=sym, score=score, close=entry, entry=entry,
                              stop=stop, target=target, rr=2.0, hold_days=hold, qty=1, setups=["gap_and_go"],
-                             reasons=[], flags=list(flags), facts={}, llm=llm or {}))
+                             reasons=[], flags=list(flags), facts={}, llm=llm or {}, p_up=p_up))
         s.commit()
 
 
@@ -123,7 +123,8 @@ def test_paper_day_trade_enters_hits_target_and_pays_charges(world):
 
 
 def test_live_needs_lab_pass_then_places_order_stop_and_closes_by_1515(world):
-    reco("intraday", "APLIVE", 100.0, 98.5, 103.0)
+    # real money needs a real edge: forecast and AI agree (a plain pick only qualifies for paper "explore" trades)
+    reco("intraday", "APLIVE", 100.0, 98.5, 103.0, p_up=0.65, llm={"x": {"verdict": "take", "conviction": 4}})
     ap.update(live_on=True)
     k = FakeKite()
     k.ltps = {"APLIVE": 100.1}

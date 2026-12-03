@@ -18,9 +18,22 @@
 <td><form method="post" action="/autopilot/close/{{ p.id }}" data-confirm="Close {{ p.symbol }} now?"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Close</button></form></td></tr>{% endfor %}{% endfor %}
 {% if not a.paper.open and not a.live.open %}<tr><td colspan="10" class="muted">None. Entries happen in each style's window: swing 09:25–10:00, day trade 09:25–10:30, BTST 15:00–15:20, momentum on the first trading day of the month.</td></tr>{% endif %}</table></div>
 
+<div class="card"><h3>Decisions today <span class="muted">(every candidate weighed on all the evidence; best expected value first)</span></h3>
+<table><tr><th>Stock</th><th>Style</th><th>P(win)</th><th>Break-even</th><th>EV (R)</th><th>Decision</th><th>Why</th></tr>
+{% for d in decisions %}<tr><td>{{ d.symbol }}</td><td>{{ d.style }}</td><td>{{ '%.0f'|format(d.p * 100) }}%</td><td class="muted">{{ '%.0f'|format(d.breakeven * 100) }}%</td>
+<td class="{{ 'pos' if d.ev > 0 else 'neg' }}">{{ '%+.2f'|format(d.ev) }}</td><td>{{ 'taken' if d.taken else 'skipped' }}</td>
+<td style="text-align:left">{{ d.reason }}{% for n in d.evidence.get('notes', []) %}<br><span class="muted">{{ n }}</span>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">No candidates weighed yet today. Decisions appear in each style's entry window.</td></tr>{% endfor %}</table>
+<p class="muted">P(win) = chance the plan makes money after Zerodha charges. Real money needs P(win) at least 5 points above break-even and EV of +0.10 R or more; paper also takes trades with EV &ge; 0 so it keeps learning.
+Model: {% for g in ('swing', 'intraday', 'btst') %}{{ g }} {{ (dmodels.get(g) or {}).get('note', 'prior (no refit yet)') }}{{ ' · ' if not loop.last }}{% endfor %}.</p>
+{% if calib.n %}<h4>Calibration ({{ calib.n }} decided ideas closed)</h4><table><tr><th>Predicted P(win)</th><th>Ideas</th><th>Predicted</th><th>Actual</th><th>Avg net R</th></tr>
+{% for b in calib.buckets %}<tr><td>{{ b.range }}</td><td>{{ b.n }}</td><td>{{ '%.0f'|format(b.predicted * 100) }}%</td><td>{{ '%.0f'|format(b.actual * 100) }}%</td><td class="{{ 'pos' if b.avg_r > 0 else 'neg' }}">{{ '%+.2f'|format(b.avg_r) }}</td></tr>{% endfor %}
+{% for label, x in (('Taken', calib.taken), ('Skipped', calib.skipped)) if x %}<tr><td><b>{{ label }}</b></td><td>{{ x.n }}</td><td>{{ '%.0f'|format(x.predicted * 100) }}%</td><td>{{ '%.0f'|format(x.actual * 100) }}%</td><td class="{{ 'pos' if x.avg_r > 0 else 'neg' }}">{{ '%+.2f'|format(x.avg_r) }}</td></tr>{% endfor %}</table>
+<p class="muted">If "Actual" runs well below "Predicted", the engine is too optimistic: the weekly refit corrects it once there are enough closed ideas.</p>{% endif %}</div>
+
 <div class="card"><h3>Strategy lab <span class="muted">(backtests after Zerodha charges; real money only for strategies that pass)</span></h3>
 <table><tr><th>Strategy</th><th>Style</th><th>Result</th><th>Out-of-sample trades</th><th>Win rate</th><th>Avg net / trade</th><th>Profit factor</th><th>Tested</th></tr>
-{% for name, r in a.lab.items() %}{% set o = r.metrics.get('out_of_sample', {}) %}<tr><td>{{ name.replace('_', ' ') }}</td><td>{{ r.style }}</td><td class="{{ 'pos' if r.passed else 'neg' }}">{{ 'passed' if r.passed else 'not passed' }}</td>
+{% for name, r in a.lab.items() if not name.startswith('decision_') %}{% set o = r.metrics.get('out_of_sample', {}) %}<tr><td>{{ name.replace('_', ' ') }}</td><td>{{ r.style }}</td><td class="{{ 'pos' if r.passed else 'neg' }}">{{ 'passed' if r.passed else 'not passed' }}</td>
 <td>{{ o.get('trades', o.get('months', '—')) }}{% if o.get('months') %} months{% endif %}</td><td>{% if o.get('win_rate') is not none %}{{ '%.0f'|format(o.win_rate * 100) }}%{% elif o.get('win_months') is not none %}{{ '%.0f'|format(o.win_months * 100) }}% months{% else %}—{% endif %}</td>
 <td>{% if o.get('avg_net_pct') is not none %}{{ '%+.2f'|format(o.avg_net_pct) }}%{% elif o.get('total_return_pct') is not none %}{{ '%+.1f'|format(o.total_return_pct) }}% total{% if o.get('benchmark_return_pct') is not none %} (NIFTY {{ '%+.1f'|format(o.benchmark_return_pct) }}%){% endif %}{% else %}{{ r.metrics.get('note', '—') }}{% endif %}</td>
 <td>{{ o.get('profit_factor', '—') }}</td><td>{{ r.run_at.strftime('%d %b %H:%M') }}</td></tr>
