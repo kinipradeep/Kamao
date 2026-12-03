@@ -583,3 +583,42 @@ def test_postback_needs_valid_checksum_and_is_recorded_once():
     assert c.post("/kite/postback", json=ok).status_code == 200
     with Session() as s:
         assert s.query(OrderUpdate).filter_by(order_id="2412030002").one().account_id == acct_id
+
+
+# ------------------------------------------------------------------ recommendations page
+def test_recommendations_page_run_and_paste(people, fake, monkeypatch):
+    from research_private.kite import server
+    from research_private.kite.store import Recommendation
+    server._tries.clear()                    # earlier tests' sign-ins share the test client's address
+    admin, _ = _admin_client(server.app)
+    day = dt.date(2026, 12, 2)
+    with Session() as s:
+        s.query(Recommendation).filter_by(run_on=day).delete()
+        s.add(Recommendation(run_on=day, horizon="short", rank=1, symbol="BREAKER", score=78.0, close=210.0, entry=210.0,
+                             stop=200.0, target=230.0, rr=2.0, hold_days=10, qty=50, p_up=0.61, exp_pct=1.8,
+                             setups=["breakout_volume"], reasons=["20-day breakout on volume: closed above its 20-day high"],
+                             flags=["event risk: results on 05 Dec"],
+                             facts={"sma50": 200, "sma150": 195, "sma200": 190, "rsi14": 64, "atr_pct": 2.1, "vol_ratio": 3.2,
+                                    "lo52": 150, "hi52": 212, "rs_6m": 0.12, "fund_score": None, "value_cr": 40},
+                             llm={"anthropic:test": {"verdict": "take", "conviction": 4, "p_up": 0.6, "thesis": "Clean base breakout.",
+                                                     "risks": ["results next week"], "plan_ok": True, "plan_note": ""}},
+                             idea_id=None))
+        s.commit()
+    s2 = Session()
+    s2.query(Recommendation).filter(Recommendation.run_on > day).delete()
+    s2.commit()
+    s2.close()
+    page = admin.get("/recommendations").text
+    assert "BREAKER" in html.unescape(page) and "Trade this plan" in page and "Clean base breakout." in page
+    assert "price=210.0&stop=200.0&target=230.0" in page and "event risk" in page
+    assert "Recommendations</b></a>" in admin.get("/").text
+    # admin-only actions: run now (background) and paste a Chartink list
+    started = []
+    monkeypatch.setattr(server, "_run_scan", lambda: started.append(1))
+    r = admin.post("/recommendations/run", data={"token": _tok(admin, "/recommendations")}, follow_redirects=False)
+    assert r.headers["location"] == "/recommendations"
+    server._SCAN["running"] = False
+    r = admin.post("/recommendations/list", data={"name": "Chartink BO", "symbols": "TATAMOTORS, POLYCAB",
+                                                  "token": _tok(admin, "/recommendations")})
+    assert "Added 2 symbols" in r.text
+    assert admin.post("/recommendations/run", data={}).status_code == 400            # CSRF
