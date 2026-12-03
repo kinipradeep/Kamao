@@ -66,6 +66,13 @@ def technical_score(px: pd.DataFrame, bench: pd.DataFrame | None) -> tuple[float
     return pts, why
 
 
+def merged_fundamentals(capture: dict | None, exchange: dict | None) -> dict:
+    """Capture ratios (P/E, promoter holding, 3-year growth...) overlaid with the figures computed from the
+    company's own exchange filings, which win where both exist (ROE, ROCE, debt)."""
+    return {**(capture or {}), **{k: v for k, v in (exchange or {}).items() if isinstance(v, (int, float))
+                                  and not isinstance(v, bool)}}
+
+
 def fundamental_from_capture(m: dict) -> tuple[float | None, list[str]]:
     rules = [("roce", lambda v: v >= 15, 20, "ROCE {v:.0f}%"), ("roe", lambda v: v >= 15, 15, "ROE {v:.0f}%"),
              ("debt_to_equity", lambda v: v <= 0.5, 15, "debt/equity {v:.2f}"),
@@ -73,7 +80,13 @@ def fundamental_from_capture(m: dict) -> tuple[float | None, list[str]]:
              ("sales_growth_3y", lambda v: v >= 10, 10, "3y sales growth {v:.0f}%"),
              ("pe", lambda v: 0 < v <= 40, 10, "P/E {v:.0f}"),
              ("promoter_holding", lambda v: v >= 50, 10, "promoter holding {v:.0f}%"),
-             ("pledged_pct", lambda v: v == 0, 5, "pledged {v:.0f}%")]
+             ("pledged_pct", lambda v: v == 0, 5, "pledged {v:.0f}%"),
+             # from the company's own exchange filings (exchange_fundamentals.py)
+             ("cfo_to_profit", lambda v: v >= 0.8, 10, "operating cash flow {v:.2f}x profit"),
+             ("current_ratio", lambda v: v >= 1.2, 5, "current ratio {v:.2f}"),
+             ("profit_growth_1y", lambda v: v >= 10, 10, "1y profit growth {v:.0f}%"),
+             ("sales_growth_1y", lambda v: v >= 8, 5, "1y sales growth {v:.0f}%"),
+             ("q_profit_yoy", lambda v: v >= 10, 10, "latest quarter profit {v:+.0f}% YoY")]
     got = have = 0.0
     weak = []
     for k, ok, w, label in rules:
@@ -84,7 +97,8 @@ def fundamental_from_capture(m: dict) -> tuple[float | None, list[str]]:
             else:
                 weak.append(label.format(v=m[k]))
     if have < 40:                                     # too few fields to judge
-        return None, ["not enough fundamental data (add a Screener export or the daily capture)"]
+        return None, ["not enough fundamental data (no exchange filings stored yet; a Screener export or the "
+                      "daily capture also works)"]
     return got / have * 100, ([f"weak: {', '.join(weak)}"] if weak else ["strong fundamentals"])
 
 
@@ -148,6 +162,8 @@ def run(account_id: int | None = None) -> pd.DataFrame:
         sents = {}
     cap = browser_capture.latest_day()
     caps = {sym: d for src, sym, d in cap.get("rows", []) if sym}
+    from .exchange_fundamentals import for_symbols
+    exch = for_symbols(list(hold.tradingsymbol))
     try:
         ev = events_frame()
     except Exception:
@@ -165,9 +181,9 @@ def run(account_id: int | None = None) -> pd.DataFrame:
                 comp = scorecard(df, price=h.last_price)["composite_value_score"]
                 fund = (comp, [f"Graham/Piotroski/Buffett composite {comp:.0f}/100"])
             except Exception:
-                fund = fundamental_from_capture(caps.get(sym, {}))
+                fund = fundamental_from_capture(merged_fundamentals(caps.get(sym), exch.get(sym)))
         else:
-            fund = fundamental_from_capture(caps.get(sym, {}))
+            fund = fundamental_from_capture(merged_fundamentals(caps.get(sym), exch.get(sym)))
         recent = ev[(ev.symbol == sym)] if not ev.empty else ev
         if not recent.empty:
             recent = recent[pd.to_datetime(recent.filed_at, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=365)]

@@ -41,25 +41,31 @@ FC_H = {"short": 5, "long": 20}             # forecast horizon used for each lis
 
 # ------------------------------------------------------------------ evidence
 def fundamentals_map(symbols) -> dict[str, float]:
-    """0-100 per symbol: Graham/Piotroski/Buffett composite from a Screener export, else the latest
-    browser-capture ratios (ROCE, ROE, debt, growth, promoter holding, pledge)."""
+    """0-100 per symbol. Two views, averaged when both exist:
+      * the company's own exchange filings (results + annual-report XBRL: ROE, ROCE, debt, cash conversion,
+        growth, latest quarter vs a year ago) overlaid on the browser-capture ratios (P/E, promoter holding)
+      * the Graham/Piotroski/Buffett composite from a Screener export, if you dropped one in"""
     from .browser_capture import latest_day
     from .data import fundamentals as screener
-    from .review import fundamental_from_capture
+    from .exchange_fundamentals import for_symbols
+    from .review import fundamental_from_capture, merged_fundamentals
     from .scoring.scores import scorecard
     caps = {sym: d for _src, sym, d in latest_day().get("rows", []) if sym}
+    exch = for_symbols(symbols)
     out = {}
     for sym in symbols:
+        views = []
+        score, _ = fundamental_from_capture(merged_fundamentals(caps.get(sym), exch.get(sym)))
+        if score is not None:
+            views.append(float(score))
         try:
             df = screener.load(sym)
             if df is not None:
-                out[sym] = float(scorecard(df)["composite_value_score"])
-                continue
+                views.append(float(scorecard(df)["composite_value_score"]))
         except Exception:
             pass
-        score, _ = fundamental_from_capture(caps.get(sym, {}))
-        if score is not None:
-            out[sym] = float(score)
+        if views:
+            out[sym] = sum(views) / len(views)
     return out
 
 

@@ -22,7 +22,8 @@ COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1" if ENV == "prod" else "0") == "1"
 NOTICE_VERSION = "2026-12-01"                     # privacy notice version logged with each consent
 ADMIN_MFA_MAX_AGE_H = int(os.getenv("ADMIN_MFA_MAX_AGE_H", "12"))   # re-verify MFA for /admin after this
 ATTACHMENT_HOSTS = {h.strip() for h in os.getenv(
-    "ATTACHMENT_HOSTS", "nsearchives.nseindia.com,archives.nseindia.com,www.nseindia.com,www.bseindia.com"
+    "ATTACHMENT_HOSTS", "nsearchives.nseindia.com,nsearchives.nseindia.in,archives.nseindia.com,www.nseindia.com,"
+    "www.nseindia.in,www.bseindia.com"
 ).split(",") if h.strip()}
 MAX_ATTACHMENT_MB = int(os.getenv("MAX_ATTACHMENT_MB", "20"))
 

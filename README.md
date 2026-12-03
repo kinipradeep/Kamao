@@ -12,7 +12,7 @@ invplat/
     filings.py           announcements -> filings + events calendar + director/KMP changes
     news.py              RSS headlines + links, matched to companies
     digest.py            Claude summaries of filing PDFs (factual only, advice words blocked)
-    fundamentals.py      financials from exchange XBRL results
+    fundamentals.py      financials from NSE's results (Integrated Filing) and annual-report XBRL feeds
     flows.py             bulk/block deals (stored; shown publicly only after a data licence)
   web/                   FastAPI members' site (invitation-only): home, dossier, calendar, news, login, admin console,
                          account (watchlist, consent, export, delete), privacy notice, admin
@@ -133,7 +133,7 @@ Encrypted backups include your keys (`kamao.env`, `.env`, `.env.private`). Witho
 ## Data sources: what to check on day one
 * **Exchange endpoints change without notice, and the exchanges may block bots.** Watch `/admin` (agent health). If `filings` shows errors, drop exports into `data/inbox/announcements_*.json|csv`, or plug in a licensed feed in `VendorSource` (filings.py). For production, the licensed feed is the right answer.
 * **BSE company list:** download it from bseindia.com and save it as `data/inbox/bse_scrips.csv`.
-* **XBRL results:** save them to `data/inbox/xbrl/`. The next step is auto-download from results filings.
+* **Results and annual accounts (XBRL):** twice a day (07:40, 21:40) the fundamentals agent reads NSE's official RSS feeds for *Integrated Filing - Financials* (quarterly results: P&L, balance sheet, cash flow) and *Annual Report XBRL* (audited annual accounts), downloads each new filing once and stores the numbers in INR crore with the filing's link (Admin -> Agents -> *Results & annual-report XBRL* runs it now; `python -m invplat.cli fundamentals`). Files dropped in `data/inbox/xbrl/` work too. History builds from the day you switch it on: the feeds only list recent filings. The private research turns these into ROE, ROCE, debt/equity, cash conversion, growth and latest-quarter-vs-last-year, and uses them in the fundamental score alongside any Screener export.
 * **News feeds:** edit `FEEDS` in news.py or set `NEWS_FEEDS` in `.env`.
 
 ## Compliance switches (default OFF)
