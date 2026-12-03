@@ -10,6 +10,8 @@
   python -m research_private.kite serve             # private app (127.0.0.1:8765 locally; https://PRIVATE_DOMAIN in prod)
   python -m research_private.kite schedule          # stream in market hours + 16:15 sync + 16:45 scan
   python -m research_private.kite recommend [--mode swing|intraday|btst] [--no-llm] [--no-sync]
+  python -m research_private.kite autopilot [--status]  # one Autopilot pass (every minute in market hours by itself)
+  python -m research_private.kite lab                # backtest the Autopilot's strategies (Saturdays 06:10 by itself)
   python -m research_private.kite purge [--dry-run]   # delete old private data (weekly by itself, Sunday 03:40)
   python -m research_private.kite logout
 Root / break-glass (run on the server; see deploy/breakglass.sh):
@@ -139,6 +141,30 @@ def schedule():
         purge()
 
     sch.add_job(purge_job, "cron", day_of_week="sun", hour=3, minute=40)                       # old data clean-up
+
+    def autopilot_job():
+        from ..autopilot import cycle
+        try:
+            r = cycle()
+            if r["entries"] or r["exits"] or [n for n in r["notes"] if n != "market closed"]:
+                logging.info("autopilot %s", r)
+        except Exception:
+            logging.exception("autopilot cycle failed")
+
+    def lab_job():
+        from ..lab import run as lab_run
+        try:
+            kite = get_client() if auth.status()["logged_in"] else None
+        except Exception:
+            kite = None
+        try:
+            logging.info("lab: %s", {k: v["passed"] for k, v in lab_run(kite=kite).items()})
+        except Exception:
+            logging.exception("lab failed")
+
+    # every minute 09:15-15:30 (exits, limits, entries in each style's window); max_instances=1 so passes never overlap
+    sch.add_job(autopilot_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
+    sch.add_job(lab_job, "cron", day_of_week="sat", hour=6, minute=10)                         # weekly backtests
     logging.info("private scheduler started")
     sch.start()
 
@@ -207,6 +233,9 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=30)
     p = sub.add_parser("purge", help="delete old private data (see research_private/housekeeping.py)")
     p.add_argument("--dry-run", action="store_true", help="only count what would be deleted")
+    p = sub.add_parser("autopilot", help="run one Autopilot pass now (exits, limits, entries)")
+    p.add_argument("--status", action="store_true", help="only print the P&L summary")
+    sub.add_parser("lab", help="backtest the Autopilot strategies after charges and record pass/fail")
     p = sub.add_parser("recommend")
     p.add_argument("--mode", choices=["swing", "intraday", "btst"], default="swing",
                    help="swing = short + long term (pre-market/evening); intraday = day trade; btst = buy today, sell tomorrow")
@@ -272,6 +301,24 @@ def main(argv=None):
         out = purge(dry_run=a.dry_run)
         print(("Would delete" if a.dry_run else "Deleted") + ": " +
               (", ".join(f"{k} {v}" for k, v in out.items() if v) or "nothing (all data is within its retention period)"))
+    elif a.cmd == "autopilot":
+        from .. import autopilot
+        if not a.status:
+            print(autopilot.cycle())
+        sm = autopilot.summary()
+        for mode in ("paper", "live"):
+            m = sm[mode]
+            print(f"{mode}: {m['trades']} closed trades, P&L Rs {m['pnl']:,.0f} (today {m['today']:,.0f}), "
+                  f"{len(m['open'])} open, capital Rs {m['capital']:,.0f}")
+    elif a.cmd == "lab":
+        from ..lab import run as lab_run
+        try:
+            kite = get_client()
+        except Exception:
+            kite = None
+        for name, r in lab_run(kite=kite).items():
+            o = r["metrics"].get("out_of_sample", {})
+            print(f"{name:<20} {'PASSED' if r['passed'] else 'not passed':<11} {o}")
     elif a.cmd == "recommend" and a.mode != "swing":
         from ..intraday import run as live_scan
         out = live_scan(a.mode, use_llm=not a.no_llm)

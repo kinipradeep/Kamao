@@ -196,6 +196,18 @@ The return and R-multiple then feed back in three ways:
 
 **Trade this plan** opens the order ticket with entry, stop and target filled in; you confirm. Settings: `SCAN_*` and `RECO_*` in kamao.env. Command line: `python -m research_private.kite recommend [--no-llm] [--no-sync]`. We don't log in to Chartink or Screener from the server: their scans run here on Zerodha data, and your own lists come in through the page or the browser capture.
 
+**Autopilot (admin only, your own account).** A fixed pot (₹50,000 by default) that trades by itself in four styles: swing (2–15 days, CNC), monthly momentum (top-10 by 6-month strength, rebalanced on the first trading day of the month), day trade (MIS, out by 15:15) and buy today, sell tomorrow. It runs every minute from 09:15 to 15:30.
+- **Paper always runs**, with the same rules and full Zerodha charges (STT, exchange, stamp, GST, DP), so you can compare.
+- **Live is opt-in**: tick *Live trading on* plus the confirmation box. Real orders also need `KITE_ALLOW_ORDERS=1`, trading switched on for your account (and intraday allowed for MIS), and that style's latest **strategy lab** result must be *passed*.
+- **Strategy lab** (Saturdays 06:10, or *Run the lab now*): backtests each strategy on ~2 years of Kite candles after charges and slippage. The last 40% of the period is held out; a style passes only with 30+ out-of-sample trades, a positive average and profit factor ≥ 1.15.
+- **Sizing:** 0.5% of the pot at risk per trade, capped per stock and by open positions; quarter-Kelly from each style's own results after 20 trades; halved when NIFTY is under its 200-day average or volatility spikes. Stops are moved off round numbers.
+- **Limits:** the live slice starts at 10% of the pot and grows 25% → 50% → 100% only after profitable 20-trade runs. A 3% daily loss pauses entries until tomorrow; a 10% drawdown switches live off until you re-arm it. Every entry gets an exchange-side stop (GTT or SL); exits always run.
+- Command line: `python -m research_private.kite autopilot [--status]` and `python -m research_private.kite lab`.
+
+No strategy guarantees profit. Most individual intraday traders lose money (SEBI found 7 in 10 did in FY23), which is why live money waits for the lab and the ladder.
+
+**Screeners.** Build Chartink-style screens on Zerodha daily data: pick from presets (volume breakout, near 52-week high, pullback to 20 EMA, oversold in uptrend, golden cross, RSI momentum turn) or combine up to five conditions (field, comparison, field × multiple or a number). Active screens join every scan, and **Backtest** shows how the screen's signals did after costs.
+
 **Every trading morning:** each person opens the app and taps "Log in to Zerodha" (manual login, required by the exchange; the session ends at 06:00 IST).
 
 **Trading flow:** Ticket → **Preview** (risk checks, Zerodha margin calculation, no order sent) → **Confirm** within 90 seconds → order placed, plus a stop-loss (a GTT for delivery, an SL order for intraday). Every attempt goes in the order log. Risk checks:
@@ -225,6 +237,7 @@ LLMs can't be back-tested honestly (they've read the future of past dates), so e
 | Time | Job |
 |---|---|
 | 09:10–15:35 | Live prices and alerts |
+| 09:15–15:30 | Autopilot, every minute (Saturday 06:10: strategy lab) |
 | 16:15 | Market data and portfolio sync |
 | hourly at :20 | Sentiment |
 | 18:40 | Claude-in-Chrome capture of your logged-in sites (runs on your computer) |

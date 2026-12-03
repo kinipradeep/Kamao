@@ -35,6 +35,14 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
 - Bot (`bot.py`) only PROPOSES ideas; the person picks symbol and quantity and confirms. Automatic selling happens
   only through the GTT target/stop attached to a confirmed buy. Learning (arm weights, threshold, lessons) must
   never change risk limits, position sizes or the confirm step. Skipped ideas are scored too.
+- Autopilot (`autopilot.py`, owner decision Dec 2026) is the ONE place that places orders without a per-trade confirm:
+  the owner asked for it explicitly. Keep its guard rails: fixed pot; paper always runs alongside; real orders only when
+  the owner ticks the live box (explicit "understand" confirmation), KITE_ALLOW_ORDERS=1, the linked account allows
+  trading, and that style's latest `lab.py` backtest passed out-of-sample after Zerodha charges (`costs.py`). Live slice
+  starts at 10% of the pot and moves only via the ladder; daily loss stop pauses entries, drawdown stop kills live until
+  the owner re-arms. Every entry gets an exchange-side stop. Exits always run. It trades only the admin's own account,
+  goes through `trading.py` risk checks and order audit, and learning/Kelly may shrink sizes but never raise limits.
+- Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
   model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).
 

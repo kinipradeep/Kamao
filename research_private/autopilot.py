@@ -1,0 +1,583 @@
+"""Autopilot: trades a fixed pot by itself, in paper and (switched on by the owner) with a capped slice of
+real money on the admin's OWN Zerodha account. Runs every minute in market hours (scheduler).
+
+Where trades come from
+  swing     today's short-term list (scanner + AI review), entered 09:25-10:00
+  intraday  the 09:25 day-trade list, entered 09:25-10:30, closed by 15:15 (MIS)
+  btst      the 15:00 buy-today-sell-tomorrow list, entered 15:00-15:20, sold next morning 09:20-09:40
+  momentum  first trading day of the month after 09:30: top stocks by 6-month strength (skipping the last
+            month) above their 200-day average; held until they drop out of the top 20
+Filters: list score >= 50, no AI "avoid", no results/board meeting due, not at the upper circuit, one position
+per stock, per-style and overall position caps, entries start no earlier than 09:25 (the opening minutes
+belong to faster players), stops nudged below obvious round numbers.
+
+Hard limits (code + settings; the learning loop can't change them)
+  * the pot (default ₹50,000); real orders only use pot x live_fraction (starts at 10%)
+  * risk per trade <= risk_per_trade_pct of the pot (0.5%), scaled down by a quarter-Kelly estimate from the
+    style's own closed trades, by market regime (NIFTY under its 200-day average or a volatility spike) and to
+    zero for a style whose Kelly estimate is negative
+  * <= 20% of the pot in one stock, <= max_positions open per mode
+  * daily stop: today's profit and loss <= -daily_loss_pct of the pot -> no new trades until tomorrow
+  * drawdown stop: equity <= peak - max_drawdown_pct of the pot -> live mode switched OFF until the owner
+    switches it back on (paper carries on)
+  * live only for styles whose newest lab backtest passed (after costs); paper always runs
+  * every live entry gets an exchange-side stop (GTT for delivery, SL order for intraday) once it fills
+  * scale ladder: after every 20 closed live trades, live_fraction steps 10% -> 25% -> 50% -> 100% if the last
+    20 made money (profit factor >= 1.2) and drawdown is under half the limit; it steps back after a losing 20
+Every action is in the activity log and the Autopilot page.
+"""
+from __future__ import annotations
+import datetime as dt
+import logging
+import math
+from dataclasses import dataclass
+import pandas as pd
+from sqlalchemy import func, select
+from . import costs, lab
+from .kite.store import AutoPosition, AutoState, KiteAccount, PrivateUser, Recommendation, Session, init_db
+
+log = logging.getLogger("autopilot")
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+STYLE_CAP = {"swing": 2, "intraday": 2, "btst": 2, "momentum": 3}
+LADDER = [0.10, 0.25, 0.50, 1.00]
+WINDOWS = {"swing": (dt.time(9, 25), dt.time(10, 0)), "intraday": (dt.time(9, 25), dt.time(10, 30)),
+           "btst": (dt.time(15, 0), dt.time(15, 20)), "momentum": (dt.time(9, 30), dt.time(11, 0))}
+LIST_FOR = {"swing": "short", "intraday": "intraday", "btst": "btst"}
+LAB_FOR = {"swing": ("swing_breakout", "swing_pullback"), "intraday": ("intraday_orb",), "btst": ("btst_strong_close",),
+           "momentum": ("momentum_6m",)}
+MIN_SCORE = 50.0
+ENTRY_SLIP = 0.002                                     # marketable limit: up to 0.2% above last price
+
+
+# ------------------------------------------------------------------ state
+def state() -> AutoState:
+    init_db()
+    with Session() as s:
+        st = s.scalar(select(AutoState).limit(1))
+        if st is None:
+            admin = s.scalar(select(PrivateUser).where(PrivateUser.role == "admin"))
+            acct = s.scalar(select(KiteAccount).where(KiteAccount.owner_id == admin.id)) if admin else None
+            st = AutoState(account_id=acct.id if acct else None, peak_equity={})
+            s.add(st)
+            s.commit()
+        return st
+
+
+def update(**kw) -> AutoState:
+    from . import accounts
+    with Session() as s:
+        st = s.scalar(select(AutoState).limit(1))
+        for k, v in kw.items():
+            setattr(st, k, v)
+        st.updated_at = dt.datetime.now(dt.timezone.utc)
+        accounts.audit(s, None, "autopilot", None, ", ".join(f"{k}={v}" for k, v in kw.items())[:500])
+        s.commit()
+        return st
+
+
+def _owner(st: AutoState) -> int | None:
+    if not st.account_id:
+        return None
+    with Session() as s:
+        a = s.get(KiteAccount, st.account_id)
+        return a.owner_id if a else None
+
+
+# ------------------------------------------------------------------ accounting
+def positions(mode: str, status=("pending", "open")) -> list[AutoPosition]:
+    with Session() as s:
+        return s.scalars(select(AutoPosition).where(AutoPosition.mode == mode, AutoPosition.status.in_(status))).all()
+
+
+def realized(mode: str, since: dt.date | None = None) -> float:
+    with Session() as s:
+        q = select(func.coalesce(func.sum(AutoPosition.pnl), 0.0)).where(AutoPosition.mode == mode,
+                                                                          AutoPosition.status == "closed")
+        if since:
+            q = q.where(AutoPosition.closed_at >= dt.datetime.combine(since, dt.time(), IST))
+        return float(s.scalar(q) or 0.0)
+
+
+def unrealized(mode: str, ltp: dict[str, float]) -> float:
+    total = 0.0
+    for p in positions(mode, ("open",)):
+        px = ltp.get(p.symbol)
+        if px:
+            total += (px - p.entry) * p.qty - costs.round_trip(p.entry * p.qty, px * p.qty, p.product)
+    return total
+
+
+def exposure(mode: str) -> float:
+    return sum(p.entry * p.qty for p in positions(mode))
+
+
+def _close(p: AutoPosition, price: float, reason: str, now: dt.datetime, s) -> None:
+    gross = (price - p.entry) * p.qty
+    ch = costs.round_trip(p.entry * p.qty, price * p.qty, p.product)
+    p.status, p.exit_price, p.exit_reason, p.closed_at = "closed", round(price, 2), reason, now
+    p.gross_pnl, p.charges, p.pnl = round(gross, 2), round(ch, 2), round(gross - ch, 2)
+
+
+# ------------------------------------------------------------------ sizing (Kelly, regime, round numbers)
+def kelly_fraction(style: str, mode: str = "paper", min_trades: int = 20) -> float | None:
+    """Kelly f* = W - (1 - W) / R from the style's own closed trades; None until there are enough."""
+    with Session() as s:
+        pnls = [x for x in s.scalars(select(AutoPosition.pnl).where(AutoPosition.style == style, AutoPosition.status == "closed",
+                                                                     AutoPosition.mode.in_(("paper", "live"))))
+                if x is not None]
+    if len(pnls) < min_trades:
+        return None
+    wins, losses = [x for x in pnls if x > 0], [-x for x in pnls if x <= 0]
+    if not wins:
+        return -1.0
+    if not losses:
+        return 1.0
+    w, r = len(wins) / len(pnls), (sum(wins) / len(wins)) / (sum(losses) / len(losses))
+    return w - (1 - w) / r
+
+
+def regime(bench: pd.DataFrame | None) -> tuple[float, str]:
+    """1.0 normal; 0.5 when NIFTY is under its 200-day average or its 10-day volatility is >1.5x its 1-year
+    norm; 0.25 when both. Applies to new swing/intraday/BTST size; momentum skips new buys below the 200-day."""
+    if bench is None or len(bench) < 220:
+        return 1.0, "regime unknown (not enough NIFTY history)"
+    c = bench.sort_values("date").close.reset_index(drop=True)
+    below = c.iat[-1] < c.rolling(200).mean().iat[-1]
+    vol = c.pct_change()
+    spike = vol.tail(10).std() > 1.5 * vol.tail(250).std()
+    f = 0.25 if below and spike else 0.5 if below or spike else 1.0
+    why = " and ".join(x for x, on in (("NIFTY below its 200-day average", below), ("volatility spike", spike)) if on)
+    return f, why or "normal market"
+
+
+def nudge_stop(stop: float) -> float:
+    """Move a stop that sits just above an obvious round number to just below it (stop-hunting)."""
+    step = 10 if stop >= 500 else 5 if stop >= 100 else 1
+    rn = math.floor(stop / step) * step
+    if rn > 0 and 0 <= (stop - rn) / stop <= 0.002:
+        return round(rn * 0.999, 2)
+    return round(stop, 2)
+
+
+@dataclass
+class Candidate:
+    style: str
+    strategy: str
+    symbol: str
+    entry: float
+    stop: float
+    target: float | None
+    hold_days: int
+    score: float
+    reco_id: int | None = None
+
+
+def size(st: AutoState, mode: str, c: Candidate, regime_f: float) -> int:
+    risk_pct = st.risk_per_trade_pct
+    k = kelly_fraction(c.style)
+    if k is not None:
+        if k <= 0:
+            return 0                                   # this style has been losing: no new trades until it recovers
+        risk_pct = min(risk_pct, max(0.1, 0.25 * k * 100))
+    if c.style != "momentum":
+        risk_pct *= regime_f
+    risk_amount = st.pot * risk_pct / 100
+    per_share = c.entry - c.stop
+    if per_share <= 0:
+        return 0
+    qty = math.floor(risk_amount / per_share)
+    capital = st.pot if mode == "paper" else st.pot * st.live_fraction
+    room = capital - exposure(mode)
+    cap_value = min(st.pot * st.max_per_stock_pct / 100, room)
+    if c.style == "momentum":                          # equal-weight slices instead of risk sizing
+        qty = math.floor(min(capital / STYLE_CAP["momentum"], cap_value) / c.entry)
+    return max(0, min(qty, math.floor(cap_value / c.entry)))
+
+
+# ------------------------------------------------------------------ candidates
+def from_lists(style: str, today: dt.date) -> list[Candidate]:
+    with Session() as s:
+        rows = s.scalars(select(Recommendation).where(Recommendation.run_on == today,
+                                                      Recommendation.horizon == LIST_FOR[style])
+                         .order_by(Recommendation.rank)).all()
+    out = []
+    for r in rows:
+        if r.score < MIN_SCORE or any(v.get("verdict") == "avoid" for v in (r.llm or {}).values()):
+            continue
+        if any(("event risk" in f) or ("upper circuit" in f) for f in r.flags or []):
+            continue
+        out.append(Candidate(style, (r.setups or [style])[0], r.symbol, r.entry, nudge_stop(r.stop), r.target,
+                             r.hold_days, r.score, r.id))
+    return out
+
+
+def momentum_candidates(frames: dict[str, pd.DataFrame], top: int = 10) -> list[str]:
+    rows = []
+    for sym, d in frames.items():
+        if len(d) < 220:
+            continue
+        x = d.iloc[-1]
+        if pd.notna(x.ret_6m_skip1) and x.close > x.sma200 and (x.value_cr or 0) >= 2:
+            rows.append((x.ret_6m_skip1, sym))
+    return [s for _, s in sorted(rows, reverse=True)[:top]]
+
+
+def first_trading_day_of_month(today: dt.date) -> bool:
+    d = today.replace(day=1)
+    while d.weekday() >= 5:
+        d += dt.timedelta(days=1)
+    return today == d
+
+
+def _add_trading_days(d: dt.date, n: int) -> dt.date:
+    while n > 0:
+        d += dt.timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+# ------------------------------------------------------------------ the minute cycle
+def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | None = None,
+          bench: pd.DataFrame | None = None, frames: dict | None = None) -> dict:
+    """One pass: manage exits, check limits, take new entries. Safe to call every minute."""
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
+    today, t = now.date(), now.time()
+    st = state()
+    report = {"at": now.strftime("%H:%M"), "entries": [], "exits": [], "notes": []}
+    if now.weekday() >= 5 or not (dt.time(9, 15) <= t <= dt.time(15, 30)):
+        report["notes"].append("market closed")
+        return report
+    live_ok = _live_allowed(st)
+    if kite is None and (live_ok or quotes is None):
+        try:
+            from .kite.client import get_client
+            kite = get_client(st.account_id, allow_orders=True) if st.account_id else get_client()
+        except Exception as e:
+            report["notes"].append(f"no Zerodha session: {e}")
+            if quotes is None:
+                return report
+    open_syms = {p.symbol for m in ("paper", "live") for p in positions(m)}
+    if quotes is None:
+        quotes = _ltp(kite, open_syms)
+    # 1. exits (always run, even when halted, so positions are managed)
+    for mode in ("paper", "live"):
+        report["exits"] += _manage(mode, st, now, quotes, kite)
+    # 2. limits
+    report["notes"] += _limits(st, today, quotes)
+    st = state()
+    # 3. entries
+    if bench is None:
+        try:
+            from .kite import settings
+            from .kite.sync import candles
+            bench = candles(settings.BENCHMARK)
+        except Exception:
+            bench = None
+    rf, why = regime(bench)
+    report["regime"] = why
+    cands: list[Candidate] = []
+    for style in st.styles or []:
+        start, end = WINDOWS[style]
+        if not (start <= t <= end):
+            continue
+        if style == "momentum":
+            if first_trading_day_of_month(today):
+                cands += _momentum(st, today, frames, rf, quotes, kite, report)
+            continue
+        cands += from_lists(style, today)
+    if cands:
+        need = {c.symbol for c in cands} - set(quotes)
+        if need and kite is not None:
+            quotes.update(_ltp(kite, need))
+    for c in sorted(cands, key=lambda c: -c.score):
+        for mode in ("paper", "live"):
+            r = _enter(mode, st, c, now, quotes, kite, rf, live_ok)
+            if r:
+                report["entries"].append(r)
+    return report
+
+
+def _ltp(kite, symbols) -> dict[str, float]:
+    if not symbols or kite is None:
+        return {}
+    try:
+        got = kite.ltp([f"NSE:{x}" for x in symbols])
+    except Exception as e:
+        log.warning("ltp failed: %s", e)
+        return {}
+    return {k.split(":", 1)[1]: float(v["last_price"]) for k, v in got.items()}
+
+
+def _live_allowed(st: AutoState) -> bool:
+    from .kite import settings
+    return bool(st.live_on and not st.live_killed and settings.KITE_ALLOW_ORDERS and st.account_id)
+
+
+def _style_passed(style: str) -> bool:
+    return bool(set(LAB_FOR[style]) & lab.passed_strategies())
+
+
+def _halted(st: AutoState, mode: str, today: dt.date) -> bool:
+    if mode == "live":
+        return bool(st.halted_until and st.halted_until > today)
+    h = (st.peak_equity or {}).get("paper_halt")
+    return bool(h and dt.date.fromisoformat(h) > today)
+
+
+def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | None:
+    today = now.date()
+    if mode == "paper" and not st.paper_on:
+        return None
+    if mode == "live" and not (live_ok and _style_passed(c.style)):
+        return None
+    if _halted(st, mode, today):
+        return None
+    open_ = positions(mode)
+    if any(p.symbol == c.symbol for p in open_) or len(open_) >= st.max_positions:
+        return None
+    if sum(p.style == c.style for p in open_) >= STYLE_CAP[c.style]:
+        return None
+    with Session() as s:                                  # one entry per stock per day per mode
+        if s.scalar(select(AutoPosition.id).where(AutoPosition.mode == mode, AutoPosition.symbol == c.symbol,
+                                                  AutoPosition.opened_on == today)):
+            return None
+    ltp = quotes.get(c.symbol)
+    if not ltp:
+        return None
+    if c.style != "momentum" and ltp > c.entry * 1.01:     # ran away from the planned entry: don't chase
+        return None
+    entry = ltp
+    stop = min(c.stop, entry * 0.995)
+    cand = Candidate(**{**c.__dict__, "entry": entry, "stop": stop})
+    qty = size(st, mode, cand, rf)
+    if qty < 1:
+        return None
+    product = "MIS" if c.style == "intraday" else "CNC"
+    exit_by = today if c.style == "intraday" else _add_trading_days(today, 1 if c.style == "btst" else
+                                                                      (31 if c.style == "momentum" else max(c.hold_days, 1)))
+    pos = AutoPosition(mode=mode, style=c.style, strategy=c.strategy, symbol=c.symbol, product=product, qty=qty,
+                       entry=round(entry * (1 + costs.SLIPPAGE) if mode == "paper" else entry, 2), stop=round(stop, 2),
+                       target=round(c.target, 2) if c.target else None, opened_on=today, opened_at=now,
+                       exit_by=exit_by, status="open" if mode == "paper" else "pending", reco_id=c.reco_id)
+    if mode == "live":
+        from .trading import Ticket, TradeRefused, auto_place
+        t = Ticket(symbol=c.symbol, side="BUY", qty=qty, order_type="LIMIT", price=round(entry * (1 + ENTRY_SLIP), 1),
+                   product=product, stop_loss=pos.stop, target=pos.target, source=f"autopilot:{c.style}")
+        try:
+            pos.order_id = auto_place(st.account_id, _owner(st), t, kite, now)
+        except TradeRefused as e:
+            log.info("live entry %s refused: %s", c.symbol, e)
+            return {"mode": mode, "symbol": c.symbol, "refused": str(e)[:200]}
+    with Session() as s:
+        s.add(pos)
+        s.commit()
+    return {"mode": mode, "symbol": c.symbol, "style": c.style, "qty": qty, "entry": pos.entry, "stop": pos.stop}
+
+
+def _manage(mode, st, now, quotes, kite) -> list[dict]:
+    out = []
+    today, t = now.date(), now.time()
+    with Session() as s:
+        for p in s.scalars(select(AutoPosition).where(AutoPosition.mode == mode,
+                                                      AutoPosition.status.in_(("pending", "open")))).all():
+            if mode == "live" and p.status == "pending":
+                _check_fill(p, st, kite, now, s)
+                continue
+            ltp = quotes.get(p.symbol)
+            reason = None
+            if mode == "live" and p.stop_ref and kite is not None:
+                reason = _exchange_exit(p, kite, ltp, now, s)
+                if reason:
+                    out.append({"mode": mode, "symbol": p.symbol, "reason": reason})
+                    continue
+            if ltp is None:
+                continue
+            if ltp <= p.stop and mode == "paper":
+                reason, price = "stop", min(ltp, p.stop)
+            elif p.target and ltp >= p.target and (mode == "paper" or p.product == "MIS"):
+                reason, price = "target", ltp
+            elif p.style == "intraday" and t >= dt.time(15, 15):
+                reason, price = "time", ltp
+            elif p.style == "btst" and today >= p.exit_by and t >= dt.time(9, 20):
+                reason, price = "time", ltp
+            elif p.style in ("swing", "momentum") and today >= p.exit_by and t >= dt.time(9, 30):
+                reason, price = "time", ltp
+            if not reason:
+                continue
+            if mode == "paper":
+                _close(p, price * (1 - costs.SLIPPAGE), reason, now, s)
+            else:
+                from .trading import TradeRefused, auto_exit
+                try:
+                    p.note = "exit order " + auto_exit(st.account_id, _owner(st), kite, p.symbol, p.qty, p.product,
+                                                       p.stop_ref, price=None, source=f"autopilot:{p.style}")
+                except TradeRefused as e:
+                    p.note = str(e)[:300]
+                    continue
+                _close(p, price, reason, now, s)
+            out.append({"mode": mode, "symbol": p.symbol, "reason": reason, "pnl": p.pnl})
+        s.commit()
+    return out
+
+
+def _check_fill(p: AutoPosition, st, kite, now, s) -> None:
+    """Live entry: once filled, attach the exchange stop; cancel if unfilled after 5 minutes."""
+    if kite is None:
+        return
+    try:
+        hist = kite.order_history(p.order_id)
+    except Exception as e:
+        log.warning("order_history %s: %s", p.order_id, e)
+        return
+    last = hist[-1] if hist else {}
+    status = (last.get("status") or "").upper()
+    if status == "COMPLETE":
+        p.status, p.entry = "open", float(last.get("average_price") or p.entry)
+        from .trading import Ticket, auto_protect
+        t = Ticket(symbol=p.symbol, side="BUY", qty=p.qty, price=p.entry, product=p.product, stop_loss=p.stop,
+                   target=p.target, source=f"autopilot:{p.style}")
+        res = auto_protect(st.account_id, _owner(st), kite, t)
+        p.stop_ref = str(res.get("gtt") or res.get("sl_order") or "") or None
+        if res.get("error"):
+            p.note = res["error"][:300]
+    elif status in ("REJECTED", "CANCELLED"):
+        p.status, p.note = "cancelled", (last.get("status_message") or status)[:300]
+    elif p.opened_at and (now - p.opened_at.astimezone(IST)).total_seconds() > 300:
+        try:
+            kite.cancel_order(variety="regular", order_id=p.order_id)
+            p.status, p.note = "cancelled", "not filled in 5 minutes"
+        except Exception as e:
+            p.note = f"cancel failed: {e}"[:300]
+
+
+def _exchange_exit(p: AutoPosition, kite, ltp, now, s) -> str | None:
+    """Did the exchange-side stop (or GTT target) close this live position?"""
+    try:
+        if p.product == "CNC":
+            g = kite.get_gtt(int(p.stop_ref))
+            if (g.get("status") or "").lower() != "triggered":
+                return None
+            px = ltp or p.stop
+            hit_target = p.target and px >= (p.entry + p.target) / 2
+            _close(p, p.target if hit_target else p.stop, "target" if hit_target else "stop", now, s)
+            return p.exit_reason
+        hist = kite.order_history(p.stop_ref)
+        last = hist[-1] if hist else {}
+        if (last.get("status") or "").upper() == "COMPLETE":
+            _close(p, float(last.get("average_price") or p.stop), "stop", now, s)
+            return "stop"
+    except Exception as e:
+        log.warning("stop check %s: %s", p.symbol, e)
+    return None
+
+
+def _limits(st: AutoState, today: dt.date, quotes: dict[str, float]) -> list[str]:
+    notes = []
+    peaks = dict(st.peak_equity or {})
+    changes = {}
+    for mode in ("paper", "live"):
+        day_pnl = realized(mode, today) + unrealized(mode, quotes)
+        eq = st.pot + realized(mode) + unrealized(mode, quotes)
+        peak = max(float(peaks.get(mode, st.pot)), eq)
+        peaks[mode] = peak
+        if day_pnl <= -st.pot * st.daily_loss_pct / 100 and not _halted(st, mode, today):
+            if mode == "live":
+                changes.update(halted_until=today + dt.timedelta(days=1),
+                               halted_reason=f"daily loss limit hit (₹{day_pnl:,.0f}) on {today}")
+            else:
+                peaks["paper_halt"] = str(today + dt.timedelta(days=1))
+            notes.append(f"{mode}: daily loss limit hit, no new trades today")
+        if mode == "live" and peak - eq >= st.pot * st.max_drawdown_pct / 100 and not st.live_killed:
+            changes.update(live_killed=True, live_on=False,
+                           halted_reason=f"drawdown limit hit: equity ₹{eq:,.0f} vs peak ₹{peak:,.0f}")
+            notes.append("live: drawdown limit hit, live mode switched OFF")
+    changes["peak_equity"] = peaks
+    ladder = _ladder(st)
+    if ladder is not None and ladder != st.live_fraction:
+        changes["live_fraction"] = ladder
+        notes.append(f"live slice now {ladder:.0%} of the pot")
+    if changes.keys() - {"peak_equity"}:
+        update(**changes)
+    else:
+        with Session() as s:
+            row = s.scalar(select(AutoState).limit(1))
+            row.peak_equity = peaks
+            s.commit()
+    return notes
+
+
+def _ladder(st: AutoState) -> float | None:
+    with Session() as s:
+        pnls = [x for x in s.scalars(select(AutoPosition.pnl).where(AutoPosition.mode == "live", AutoPosition.status == "closed")
+                                     .order_by(AutoPosition.closed_at)) if x is not None]
+    if len(pnls) < 20 or len(pnls) % 20:
+        return None
+    last = pnls[-20:]
+    wins, losses = sum(x for x in last if x > 0), -sum(x for x in last if x <= 0)
+    pf = wins / losses if losses else 9.0
+    i = min(range(len(LADDER)), key=lambda k: abs(LADDER[k] - st.live_fraction))
+    peak = float((st.peak_equity or {}).get("live", st.pot))
+    dd = peak - (st.pot + sum(pnls))
+    if sum(last) > 0 and pf >= 1.2 and dd < st.pot * st.max_drawdown_pct / 200:
+        return LADDER[min(i + 1, len(LADDER) - 1)]
+    if sum(last) < 0:
+        return LADDER[max(i - 1, 0)]
+    return st.live_fraction
+
+
+def _momentum(st, today, frames, rf, quotes, kite, report) -> list[Candidate]:
+    """Monthly rotation: sell holdings that left the top 20, buy the top names not yet held."""
+    if frames is None:
+        try:
+            from . import scanner
+            frames, _ = lab.load(scanner.saved_universe()[:300])
+        except Exception as e:
+            report["notes"].append(f"momentum skipped: {e}")
+            return []
+    ranked = momentum_candidates(frames, top=20)
+    keep, buy = set(ranked), ranked[:STYLE_CAP["momentum"]]
+    with Session() as s:
+        for p in s.scalars(select(AutoPosition).where(AutoPosition.style == "momentum", AutoPosition.status == "open")):
+            # still strong: hold another month; dropped out of the top 20: sold by the time-exit rule now
+            p.exit_by = _add_trading_days(today, 31) if p.symbol in keep else today
+        s.commit()
+    if rf < 1.0:
+        report["notes"].append("momentum: no new buys while the market regime is weak")
+        return []
+    out = []
+    for sym in buy:
+        d = frames.get(sym)
+        if d is None or not len(d):
+            continue
+        close = float(d.close.iat[-1])
+        out.append(Candidate("momentum", "momentum_6m", sym, quotes.get(sym, close), nudge_stop(close * 0.85), None,
+                             21, 60.0))
+    return out
+
+
+def summary(today: dt.date | None = None) -> dict:
+    """Numbers for the Autopilot page."""
+    today = today or dt.datetime.now(IST).date()
+    st = state()
+    out = {}
+    with Session() as s:
+        for mode in ("paper", "live"):
+            closed = s.scalars(select(AutoPosition).where(AutoPosition.mode == mode, AutoPosition.status == "closed")).all()
+            pnls = [p.pnl for p in closed if p.pnl is not None]
+            by_style = {}
+            for p in closed:
+                b = by_style.setdefault(p.style, {"trades": 0, "pnl": 0.0, "wins": 0})
+                b["trades"] += 1
+                b["pnl"] += p.pnl or 0
+                b["wins"] += (p.pnl or 0) > 0
+            out[mode] = {"trades": len(pnls), "pnl": sum(pnls), "win_rate": (sum(x > 0 for x in pnls) / len(pnls)) if pnls else None,
+                         "today": realized(mode, today), "charges": sum(p.charges or 0 for p in closed),
+                         "by_style": by_style, "open": positions(mode),
+                         "recent": sorted(closed, key=lambda p: p.closed_at or p.opened_at, reverse=True)[:20],
+                         "capital": st.pot if mode == "paper" else st.pot * st.live_fraction,
+                         "exposure": exposure(mode)}
+    out["state"] = st
+    out["lab"] = lab.latest()
+    out["kelly"] = {style: kelly_fraction(style) for style in STYLE_CAP}
+    return out

@@ -347,6 +347,12 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
         log.warning("scoring earlier picks failed: %s", e)
     fund = fundamentals_map(list(prices))
     lists = lists_map()
+    try:                                              # your screens built in the app (Screeners page)
+        from . import lab, screens
+        if any(sc.active for sc in screens.all_screens()):
+            lists.update(screens.run_active({sym: lab.frame(px, bench) for sym, px in prices.items()}))
+    except Exception as e:
+        log.warning("screens skipped: %s", e)
     table = scanner.scan(prices, bench, fund, lists)
     if table.empty:
         save(today, {"short": [], "long": []})
