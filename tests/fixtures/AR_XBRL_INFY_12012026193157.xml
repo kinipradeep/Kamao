@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?><!-- trimmed from Infosys' annual-report XBRL (NSE, AR_XBRL_INFY_12012026193157.xml) for tests --><!-- XBRL document created with Ez-XBRL version 4.0.0.4  --><!-- Based on XBRL 2.1  --><xbrli:xbrl xmlns:in-ca="http://www.icai.org/xbrl/taxonomy/2017-03-31/in-ca" xmlns:in-ca-roles="http://www.icai.org/xbrl/taxonomy/2017-03-31/in-ca-roles" xmlns:in-ca-types="http://www.icai.org/xbrl/taxonomy/2017-03-31/in-ca-types" xmlns:in-ci-ent="http://www.icai.org/xbrl/taxonomy/2017-03-31/ind-as/in-ci-ent" xmlns:ind-as="http://www.icai.org/xbrl/taxonomy/2017-03-31/ind-as" xmlns:ind-as-roles="http://www.icai.org/xbrl/taxonomy/2017-03-31/ind-as-roles" xmlns:info="http://www.ez-xbrl.com/2025-03-31" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:negated="http://www.xbrl.org/2009/role/negated" xmlns:net="http://www.xbrl.org/2009/role/net" xmlns:nonnum="http://www.xbrl.org/dtr/type/non-numeric" xmlns:num="http://www.xbrl.org/dtr/type/numeric" xmlns:ref="http://www.xbrl.org/2006/ref" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<link:schemaRef xlink:type="simple" xlink:href="https://www.mca.gov.in/V3XBRL/2017/07/16/Taxonomy/Ind/in-ci-ent-2017-03-31.xsd" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase"/>
+<!-- Context Section  -->
+<xbrli:context id="Context_FYE-STD_31-Mar-2025">
+<xbrli:entity>
+<xbrli:identifier scheme="http://www.mca.gov.in/CIN">L85110KA1981PLC013115</xbrli:identifier>
+</xbrli:entity>
+<xbrli:period>
+<xbrli:startDate>
+2024-04-01
+</xbrli:startDate>
+<xbrli:endDate>
+2025-03-31
+</xbrli:endDate>
+</xbrli:period>
+</xbrli:context>
+<xbrli:context id="Context_As_Of_STD_31-Mar-2025">
+<xbrli:entity>
+<xbrli:identifier scheme="http://www.mca.gov.in/CIN">L85110KA1981PLC013115</xbrli:identifier>
+</xbrli:entity>
+<xbrli:period>
+<xbrli:instant>
+2025-03-31
+</xbrli:instant>
+</xbrli:period>
+</xbrli:context>
+<xbrli:context id="Context_FYE-STD_31-Mar-2024">
+<xbrli:entity>
+<xbrli:identifier scheme="http://www.mca.gov.in/CIN">L85110KA1981PLC013115</xbrli:identifier>
+</xbrli:entity>
+<xbrli:period>
+<xbrli:startDate>
+2023-04-01
+</xbrli:startDate>
+<xbrli:endDate>
+2024-03-31
+</xbrli:endDate>
+</xbrli:period>
+</xbrli:context>
+<xbrli:context id="Context_As_Of_STD_31-Mar-2024">
+<xbrli:entity>
+<xbrli:identifier scheme="http://www.mca.gov.in/CIN">L85110KA1981PLC013115</xbrli:identifier>
+</xbrli:entity>
+<xbrli:period>
+<xbrli:instant>
+2024-03-31
+</xbrli:instant>
+</xbrli:period>
+</xbrli:context>
+<xbrli:context id="Context_As_Of_STD_31-Mar-2023">
+<xbrli:entity>
+<xbrli:identifier scheme="http://www.mca.gov.in/CIN">L85110KA1981PLC013115</xbrli:identifier>
+</xbrli:entity>
+<xbrli:period>
+<xbrli:instant>
+2023-03-31
+</xbrli:instant>
+</xbrli:period>
+</xbrli:context>
+<xbrli:unit id="INR"><xbrli:measure>iso4217:INR</xbrli:measure></xbrli:unit>
+<xbrli:unit id="INRPerShare"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:INR</xbrli:measure></xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>
+<xbrli:unit id="Shares"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+<xbrli:unit id="Pure"><xbrli:measure>xbrli:pure</xbrli:measure></xbrli:unit>
+<ind-as:PropertyPlantAndEquipment contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-1">131480000000</ind-as:PropertyPlantAndEquipment>
+<ind-as:PropertyPlantAndEquipment contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-34">141160000000</ind-as:PropertyPlantAndEquipment>
+<ind-as:PropertyPlantAndEquipment contextRef="Context_As_Of_STD_31-Mar-2023" unitRef="INR" decimals="-7">152170000000</ind-as:PropertyPlantAndEquipment>
+<ind-as:Goodwill contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-92">2110000000</ind-as:Goodwill>
+<ind-as:Goodwill contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-93">2110000000</ind-as:Goodwill>
+<ind-as:Goodwill contextRef="Context_As_Of_STD_31-Mar-2023" unitRef="INR" decimals="-7">2110000000</ind-as:Goodwill>
+<ind-as:NoncurrentAssets contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7">477680000000</ind-as:NoncurrentAssets>
+<ind-as:NoncurrentAssets contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7">439980000000</ind-as:NoncurrentAssets>
+<ind-as:Inventories contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7">0</ind-as:Inventories>
+<ind-as:Inventories contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7">0</ind-as:Inventories>
+<ind-as:CurrentInvestments contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-114">111470000000</ind-as:CurrentInvestments>
+<ind-as:CurrentInvestments contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-116">113070000000</ind-as:CurrentInvestments>
+<ind-as:TradeReceivablesCurrent contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-118">264130000000</ind-as:TradeReceivablesCurrent>
+<ind-as:TradeReceivablesCurrent contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-119">251520000000</ind-as:TradeReceivablesCurrent>
+<ind-as:CashAndCashEquivalents contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-120">142650000000</ind-as:CashAndCashEquivalents>
+<ind-as:CashAndCashEquivalents contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-121">81910000000</ind-as:CashAndCashEquivalents>
+<ind-as:CurrentAssets contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7">771680000000</ind-as:CurrentAssets>
+<ind-as:CurrentAssets contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7">709520000000</ind-as:CurrentAssets>
+<ind-as:Assets contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7">1249360000000</ind-as:Assets>
+<ind-as:Assets contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7">1149500000000</ind-as:Assets>
+<ind-as:EquityShareCapital contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-1" id="Item-130">20766317280</ind-as:EquityShareCapital>
+<ind-as:EquityShareCapital contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-1" id="Item-131">20754337320</ind-as:EquityShareCapital>
+<ind-as:EquityShareCapital contextRef="Context_As_Of_STD_31-Mar-2023" unitRef="INR" decimals="-1">20742800220</ind-as:EquityShareCapital>
+<ind-as:EquityAttributableToOwnersOfParent contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-1">873326317280</ind-as:EquityAttributableToOwnersOfParent>
+<ind-as:EquityAttributableToOwnersOfParent contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-1">811764337320</ind-as:EquityAttributableToOwnersOfParent>
+<ind-as:Equity contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-1">873326317280</ind-as:Equity>
+<ind-as:Equity contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-1">811764337320</ind-as:Equity>
+<ind-as:BorrowingsNoncurrent contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7">0</ind-as:BorrowingsNoncurrent>
+<ind-as:BorrowingsNoncurrent contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7">0</ind-as:BorrowingsNoncurrent>
+<ind-as:BorrowingsCurrent contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7">0</ind-as:BorrowingsCurrent>
+<ind-as:BorrowingsCurrent contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7">0</ind-as:BorrowingsCurrent>
+<ind-as:TradePayablesCurrent contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-138">27280000000</ind-as:TradePayablesCurrent>
+<ind-as:TradePayablesCurrent contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-139">24930000000</ind-as:TradePayablesCurrent>
+<ind-as:CurrentLiabilities contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-1">317613682720</ind-as:CurrentLiabilities>
+<ind-as:CurrentLiabilities contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-1">270855662680</ind-as:CurrentLiabilities>
+<ind-as:Liabilities contextRef="Context_As_Of_STD_31-Mar-2025" unitRef="INR" decimals="-1">376033682720</ind-as:Liabilities>
+<ind-as:Liabilities contextRef="Context_As_Of_STD_31-Mar-2024" unitRef="INR" decimals="-1">337735662680</ind-as:Liabilities>
+<ind-as:RevenueFromOperations contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-148">1365920000000</ind-as:RevenueFromOperations>
+<ind-as:RevenueFromOperations contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-149">1289330000000</ind-as:RevenueFromOperations>
+<ind-as:OtherIncome contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-150">47820000000</ind-as:OtherIncome>
+<ind-as:OtherIncome contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-151">74170000000</ind-as:OtherIncome>
+<ind-as:Income contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">1413740000000</ind-as:Income>
+<ind-as:Income contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">1363500000000</ind-as:Income>
+<ind-as:CostOfMaterialsConsumed contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">0</ind-as:CostOfMaterialsConsumed>
+<ind-as:CostOfMaterialsConsumed contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">0</ind-as:CostOfMaterialsConsumed>
+<ind-as:EmployeeBenefitExpense contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-152">674660000000</ind-as:EmployeeBenefitExpense>
+<ind-as:EmployeeBenefitExpense contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-153">651390000000</ind-as:EmployeeBenefitExpense>
+<ind-as:FinanceCosts contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">2210000000</ind-as:FinanceCosts>
+<ind-as:FinanceCosts contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">2770000000</ind-as:FinanceCosts>
+<ind-as:DepreciationDepletionAndAmortisationExpense contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7" id="Item-154">26190000000</ind-as:DepreciationDepletionAndAmortisationExpense>
+<ind-as:DepreciationDepletionAndAmortisationExpense contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7" id="Item-155">29440000000</ind-as:DepreciationDepletionAndAmortisationExpense>
+<ind-as:Expenses contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">1059330000000</ind-as:Expenses>
+<ind-as:Expenses contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">1003970000000</ind-as:Expenses>
+<ind-as:ProfitBeforeExceptionalItemsAndTax contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">354410000000</ind-as:ProfitBeforeExceptionalItemsAndTax>
+<ind-as:ProfitBeforeExceptionalItemsAndTax contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">359530000000</ind-as:ProfitBeforeExceptionalItemsAndTax>
+<ind-as:ProfitBeforeTax contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">354410000000</ind-as:ProfitBeforeTax>
+<ind-as:ProfitBeforeTax contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">359530000000</ind-as:ProfitBeforeTax>
+<ind-as:TaxExpense contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">98730000000</ind-as:TaxExpense>
+<ind-as:TaxExpense contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">87190000000</ind-as:TaxExpense>
+<ind-as:ProfitLossForPeriod contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">255680000000</ind-as:ProfitLossForPeriod>
+<ind-as:ProfitLossForPeriod contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">272340000000</ind-as:ProfitLossForPeriod>
+<ind-as:BasicEarningsLossPerShareFromContinuingOperations contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INRPerShare" decimals="2" id="Item-170">61.58</ind-as:BasicEarningsLossPerShareFromContinuingOperations>
+<ind-as:BasicEarningsLossPerShareFromContinuingOperations contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INRPerShare" decimals="2" id="Item-172">65.62</ind-as:BasicEarningsLossPerShareFromContinuingOperations>
+<ind-as:DilutedEarningsLossPerShareFromContinuingOperations contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INRPerShare" decimals="2" id="Item-174">61.46</ind-as:DilutedEarningsLossPerShareFromContinuingOperations>
+<ind-as:DilutedEarningsLossPerShareFromContinuingOperations contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INRPerShare" decimals="2" id="Item-176">65.56</ind-as:DilutedEarningsLossPerShareFromContinuingOperations>
+<ind-as:CashFlowsFromUsedInOperatingActivities contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">294090000000</ind-as:CashFlowsFromUsedInOperatingActivities>
+<ind-as:CashFlowsFromUsedInOperatingActivities contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">207870000000</ind-as:CashFlowsFromUsedInOperatingActivities>
+<ind-as:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">15870000000</ind-as:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities>
+<ind-as:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">18320000000</ind-as:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities>
+<ind-as:CashFlowsFromUsedInInvestingActivities contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">-19430000000</ind-as:CashFlowsFromUsedInInvestingActivities>
+<ind-as:CashFlowsFromUsedInInvestingActivities contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">-32610000000</ind-as:CashFlowsFromUsedInInvestingActivities>
+<ind-as:DividendsPaidClassifiedAsFinancingActivities contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">203370000000</ind-as:DividendsPaidClassifiedAsFinancingActivities>
+<ind-as:DividendsPaidClassifiedAsFinancingActivities contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">147330000000</ind-as:DividendsPaidClassifiedAsFinancingActivities>
+<ind-as:CashFlowsFromUsedInFinancingActivities contextRef="Context_FYE-STD_31-Mar-2025" unitRef="INR" decimals="-7">-213790000000</ind-as:CashFlowsFromUsedInFinancingActivities>
+<ind-as:CashFlowsFromUsedInFinancingActivities contextRef="Context_FYE-STD_31-Mar-2024" unitRef="INR" decimals="-7">-158250000000</ind-as:CashFlowsFromUsedInFinancingActivities>
+<in-ca:NameOfCompany contextRef="Context_FYE-STD_31-Mar-2025">INFOSYS LIMITED</in-ca:NameOfCompany>
+<in-ca:CorporateIdentityNumber contextRef="Context_FYE-STD_31-Mar-2025">L85110KA1981PLC013115</in-ca:CorporateIdentityNumber>
+<in-ca:DateOfEndOfReportingPeriod contextRef="Context_FYE-STD_31-Mar-2025">2025-03-31</in-ca:DateOfEndOfReportingPeriod>
+<in-ca:DateOfEndOfReportingPeriod contextRef="Context_FYE-STD_31-Mar-2024">2024-03-31</in-ca:DateOfEndOfReportingPeriod>
+<in-ca:NatureOfReportStandaloneConsolidated contextRef="Context_FYE-STD_31-Mar-2025">Standalone</in-ca:NatureOfReportStandaloneConsolidated>
+<in-ca:LevelOfRoundingUsedInFinancialStatements contextRef="Context_FYE-STD_31-Mar-2025">Crores</in-ca:LevelOfRoundingUsedInFinancialStatements>
+</xbrli:xbrl>
