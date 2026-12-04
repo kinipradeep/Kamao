@@ -3,7 +3,9 @@ real money on the admin's OWN Zerodha account. Runs every minute in market hours
 
 Where trades come from
   swing     today's short-term list (scanner + AI review), entered 09:25-10:00
-  intraday  the 09:25 day-trade list, entered 09:25-10:30, closed by 15:15 (MIS)
+  intraday  the day-trade list: the 09:25 picks until 10:30, and picks added by the rolling scan (every 10 min
+            until 14:30) within 30 minutes of being picked; closed by 15:15 (MIS). Picks after 11:00 (midday /
+            afternoon slots) use real money only if that slot's own lab test passed; paper always trades them
   btst      the 15:00 buy-today-sell-tomorrow list, entered 15:00-15:20, sold next morning 09:20-09:40
   momentum  first trading day of the month after 09:30: top stocks by 6-month strength (skipping the last
             month) above their 200-day average; held until they drop out of the top 20
@@ -58,9 +60,11 @@ STYLE_CAP = {"swing": 2, "intraday": 2, "btst": 2, "momentum": 3, "intraday_shor
 LONG_STYLES = ("swing", "momentum", "intraday", "btst")              # chosen with the style boxes
 SHORT = "intraday_short"                                              # switched by the shorts settings
 LADDER = [0.10, 0.25, 0.50, 1.00]
-WINDOWS = {"swing": (dt.time(9, 25), dt.time(10, 0)), "intraday": (dt.time(9, 25), dt.time(10, 30)),
+WINDOWS = {"swing": (dt.time(9, 25), dt.time(10, 0)), "intraday": (dt.time(9, 25), dt.time(14, 30)),
            "btst": (dt.time(15, 0), dt.time(15, 20)), "momentum": (dt.time(9, 30), dt.time(11, 0)),
-           SHORT: (dt.time(9, 25), dt.time(10, 30))}
+           SHORT: (dt.time(9, 25), dt.time(14, 30))}
+OPEN_PICKS_UNTIL = dt.time(10, 30)                     # the 09:25 list's entry window, as before
+PICK_FRESH = dt.timedelta(minutes=30)                  # a later pick is entered within 30 min of being made, or not at all
 LIST_FOR = {"swing": "short", "intraday": "intraday", "btst": "btst", SHORT: "ishort"}
 LAB_FOR = {"swing": ("swing_breakout", "swing_pullback"), "intraday": ("intraday_orb",), "btst": ("btst_strong_close",),
            "momentum": ("momentum_6m",), SHORT: ("intraday_orb_short",)}
@@ -241,6 +245,24 @@ class Candidate:
     kelly: float | None = None                         # full-Kelly fraction on p (sizing uses a quarter)
     why: str | None = None
     side: str = "BUY"                                  # SELL = intraday short
+    slot: str = "open"                                 # day trades: open | midday | afternoon (when it was picked)
+    at: str | None = None                              # "HH:MM" pick time (day trades)
+
+
+def fresh(c: Candidate, now: dt.datetime) -> bool:
+    """Day-trade picks go stale: the 09:25 ones until 10:30, later ones 30 minutes after they were picked."""
+    if c.style not in ("intraday", SHORT):
+        return True
+    t = now.astimezone(IST)
+    try:
+        h, m = (int(x) for x in (c.at or "09:25").split(":"))
+    except ValueError:
+        h, m = 9, 25
+    picked = t.replace(hour=h, minute=m, second=0, microsecond=0)
+    until = picked + PICK_FRESH
+    if c.slot == "open":
+        until = max(until, t.replace(hour=OPEN_PICKS_UNTIL.hour, minute=OPEN_PICKS_UNTIL.minute, second=0, microsecond=0))
+    return picked <= t <= until
 
 
 def size(st: AutoState, mode: str, c: Candidate, regime_f: float) -> int:
@@ -286,12 +308,14 @@ def from_lists(style: str, today: dt.date) -> list[Candidate]:
             continue
         if any(("event risk" in f) or ("upper circuit" in f) for f in r.flags or []):
             continue
+        f = r.facts or {}
+        slot, at = f.get("slot") or "open", f.get("at")
         if r.stop > r.entry:                           # short: stop above; no round-number nudge (it's for longs)
             out.append(Candidate(style, (r.setups or [style])[0], r.symbol, r.entry, round(r.stop, 2), r.target,
-                                 r.hold_days, r.score, r.id, side="SELL"))
+                                 r.hold_days, r.score, r.id, side="SELL", slot=slot, at=at))
             continue
         out.append(Candidate(style, (r.setups or [style])[0], r.symbol, r.entry, nudge_stop(r.stop), r.target,
-                             r.hold_days, r.score, r.id))
+                             r.hold_days, r.score, r.id, slot=slot, at=at))
     return out
 
 
@@ -396,7 +420,7 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
             if first_trading_day_of_month(today):
                 cands += _momentum(st, today, frames, rf, quotes, kite, report)
             continue
-        cands += from_lists(style, today)
+        cands += [c for c in from_lists(style, today) if fresh(c, now)]
     if cands:
         need = {c.symbol for c in cands} - set(quotes)
         if need and data is not None:
@@ -498,7 +522,10 @@ def _live_allowed(st: AutoState) -> bool:
     return bool(st.live_on and not st.live_killed and orders_allowed(st.broker or "zerodha") and st.account_id)
 
 
-def _style_passed(style: str) -> bool:
+def _style_passed(style: str, slot: str = "open") -> bool:
+    """Real money needs the style's lab test; a day trade picked after 11:00 needs its own slot's test."""
+    if style in ("intraday", SHORT) and slot in lab.LATE_SLOTS:
+        return lab.late_name(slot, style == SHORT) in lab.passed_strategies()
     return bool(set(LAB_FOR[style]) & lab.passed_strategies())
 
 
@@ -513,7 +540,7 @@ def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | Non
     today = now.date()
     if mode == "paper" and not st.paper_on:
         return None
-    if mode in LIVE and not (live_ok and _style_passed(c.style)):
+    if mode in LIVE and not (live_ok and _style_passed(c.style, c.slot)):
         return None
     if _halted(st, mode, today):
         return None

@@ -180,6 +180,8 @@ A separate service with its own database, served by Caddy on port 443 at its own
 - **15:00 buy today, sell tomorrow (BTST, CNC):** strong close near the day's high above VWAP on heavy volume, or a fresh 20-day breakout. Stop under today's low / 1 ATR (max 4%), target 1.5R, sell the next day. Stocks at the upper circuit or with results tomorrow are marked down.
 - **16:45 after the close:** short and long term again, with fresh candles.
 
+**Rolling day-trade scan (every 10 minutes, 09:35–14:30).** The day-trade and short scans run again through the day. They add up to `ROLLING_TOP_N` new stocks per side to today's lists; earlier picks stay. They also look for setups that suit later in the day: a pullback to VWAP in a trending stock, and a new high or low of the day. Each pick is tagged with its time slot (open before 11:00, midday until 13:00, afternoon), and every setup learns separately per slot. Only new picks get the AI review. Same-day picks are scored on 15-minute candles from the pick time onward, so nothing that happened earlier in the day counts. The Autopilot enters a later pick only within 30 minutes of it being made, and uses real money on a midday or afternoon pick only after that slot's own lab test has passed after charges (`intraday_late_midday`, `intraday_late_afternoon` and their short versions). Paper trades every slot. Chartink DT/DS alerts can trigger a scan until 14:30.
+
 Day trade and BTST need that morning's Zerodha login. On holidays they skip themselves. Each list has its own tab and a **Run now** button. Settings: `INTRADAY_TOP_N`, `INTRADAY_MIN_SCORE`.
 
 **Learning from every pick.** Every recommendation is saved as a trade idea, whether you trade it or not. Each evening it's checked against real prices:

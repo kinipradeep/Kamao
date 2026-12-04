@@ -22,6 +22,10 @@ Strategies
                      short at the bar's close, stop range high (max 1.5% above), target 2R below, bought back at
                      15:15 (MIS charges, slippage on both legs). Tested on every day, not only weak ones, so it
                      has to work without the live market filter's help.
+  intraday_late_<slot>        later-in-the-day setups, per slot (midday 11:00-13:00, afternoon 13:00-14:30), on
+  intraday_late_short_<slot>  15-minute candles: a bar closing at a new high (low) of the day, >= 1% up (down) on
+                              the day, above (below) VWAP on above-average volume; stop at VWAP (max 1.5%), 2R,
+                              out at 15:15. The Autopilot uses real money on a later slot only if its test passed.
 """
 from __future__ import annotations
 import datetime as dt
@@ -343,8 +347,79 @@ def _run_orb_short(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
     return ok, m
 
 
+LATE_SLOTS = {"midday": (dt.time(11, 0), dt.time(13, 0)), "afternoon": (dt.time(13, 0), dt.time(14, 30))}
+
+
+def run_late(intraday: dict[str, pd.DataFrame], slot: str, side: str = "BUY") -> tuple[bool, dict]:
+    """New high (BUY) / low (SELL) of the day inside one time slot, with trend, VWAP and volume filters."""
+    start, end = LATE_SLOTS[slot]
+    short = side == "SELL"
+    trades = []
+    for sym, df in intraday.items():
+        d = df.sort_values("date").copy()
+        d["date"] = pd.to_datetime(d["date"])
+        if d.date.dt.tz is not None:
+            d["date"] = d.date.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+        d["day"] = d.date.dt.date
+        avg_vol = d.groupby("day").volume.mean().shift(1).rolling(10).mean()
+        prev_close = d.groupby("day").close.last().shift(1)
+        for day, g in d.groupby("day"):
+            g = g.reset_index(drop=True)
+            pc = prev_close.get(day)
+            if len(g) < 20 or pd.isna(avg_vol.get(day)) or pd.isna(pc):
+                continue
+            tp = (g.high + g.low + g.close) / 3
+            vwap = (tp * g.volume).cumsum() / g.volume.cumsum().replace(0, np.nan)
+            for k in range(1, len(g)):
+                t = g.date.iat[k].time()
+                if t < start:
+                    continue
+                if t >= end:
+                    break
+                c = float(g.close.iat[k])
+                chg = c / pc - 1
+                if short:
+                    sig = c <= float(g.low.iloc[:k].min()) and chg <= -0.01 and c < vwap.iat[k]
+                else:
+                    sig = c >= float(g.high.iloc[:k].max()) and chg >= 0.01 and c > vwap.iat[k]
+                if not (sig and g.volume.iat[k] > avg_vol[day]):
+                    continue
+                v = float(vwap.iat[k])
+                stop = min(max(v, c * 1.003), c * 1.015) if short else max(min(v, c * 0.997), c * 0.985)
+                risk = abs(stop - c)
+                tgt = c - 2 * risk if short else c + 2 * risk
+                out, why = None, "time"
+                for m in range(k + 1, len(g)):
+                    hi, lo = float(g.high.iat[m]), float(g.low.iat[m])
+                    if (hi >= stop) if short else (lo <= stop):
+                        out, why = stop, "stop"
+                        break
+                    if (lo <= tgt) if short else (hi >= tgt):
+                        out, why = tgt, "target"
+                        break
+                    if g.date.iat[m].time() >= dt.time(15, 15):
+                        out = float(g.close.iat[m])
+                        break
+                out = out if out is not None else float(g.close.iat[-1])
+                trades.append({"symbol": sym, "date": pd.Timestamp(day), "entry": c, "exit": out, "reason": why,
+                               "net": costs.net_return(c, out, product="MIS", value=POSITION_VALUE, side=side),
+                               "r": ((c - out) if short else (out - c)) / risk})
+                break
+    if not trades:
+        return False, {"note": "no 15-minute candles yet (the lab downloads them when you're logged in to Zerodha)"}
+    days = sorted({t["date"] for t in trades})
+    ok, m = split_judge(trades, days[int(len(days) * (1 - OOS_SHARE))])
+    m["symbols"] = len(intraday)
+    return ok, m
+
+
+def late_name(slot: str, short: bool = False) -> str:
+    return f"intraday_late_{'short_' if short else ''}{slot}"
+
+
 STYLE = {"swing_breakout": "swing", "swing_pullback": "swing", "btst_strong_close": "btst",
-         "momentum_6m": "momentum", "intraday_orb": "intraday", "intraday_orb_short": "intraday_short"}
+         "momentum_6m": "momentum", "intraday_orb": "intraday", "intraday_orb_short": "intraday_short",
+         **{late_name(sl): "intraday" for sl in LATE_SLOTS}, **{late_name(sl, True): "intraday_short" for sl in LATE_SLOTS}}
 
 
 # ------------------------------------------------------------------ run + gate
@@ -396,6 +471,10 @@ def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, in
     results["intraday_orb"] = {"passed": ok, "metrics": m}
     ok, m = run_orb(intraday, side="SELL")
     results["intraday_orb_short"] = {"passed": ok, "metrics": m}
+    for sl in LATE_SLOTS:
+        for short in (False, True):
+            ok, m = run_late(intraday, sl, "SELL" if short else "BUY")
+            results[late_name(sl, short)] = {"passed": ok, "metrics": m}
     init_db()
     with Session() as s:
         for name, r in results.items():

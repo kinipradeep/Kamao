@@ -477,7 +477,7 @@ async def chartink_hook(request: Request, key: str):
     return JSONResponse({"ok": True, "stocks": n, "rescan": rescan})
 
 
-LIVE_WINDOWS = {"intraday": (dt.time(9, 20), dt.time(11, 0)), "btst": (dt.time(14, 30), dt.time(15, 20))}
+LIVE_WINDOWS = {"intraday": (dt.time(9, 20), dt.time(14, 30)), "btst": (dt.time(14, 30), dt.time(15, 20))}
 RESCAN_GAP = 300                                             # seconds between alert-triggered live scans
 
 

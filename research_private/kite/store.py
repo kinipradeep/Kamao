@@ -219,6 +219,7 @@ class TradeIdea(Base):
     ret: Mapped[float | None] = mapped_column(Float)
     r_multiple: Mapped[float | None] = mapped_column(Float)
     closed_on: Mapped[dt.date | None] = mapped_column(Date)
+    made_at: Mapped[str | None] = mapped_column(String(5))      # "HH:MM" IST for intraday picks (scored after it)
     __table_args__ = (UniqueConstraint("made_on", "symbol"),)
 
 
@@ -449,6 +450,7 @@ _NEW_COLUMNS = {   # table -> {column: DDL}, added in place on databases created
                    "max_shorts": "INTEGER DEFAULT 1", "short_exposure_pct": "FLOAT DEFAULT 20.0",
                    "short_daily_loss_pct": "FLOAT DEFAULT 1.0"},
     "auto_positions": {"side": "VARCHAR(4) DEFAULT 'BUY'"},
+    "trade_ideas": {"made_at": "VARCHAR(5)"},
     "kite_accounts": {"allow_short": "BOOLEAN DEFAULT FALSE", "max_short_value": "FLOAT DEFAULT 25000.0"},
     "dhan_accounts": {"allow_short": "BOOLEAN DEFAULT FALSE", "max_short_value": "FLOAT DEFAULT 25000.0"},
 }

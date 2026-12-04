@@ -136,6 +136,25 @@ def schedule():
     sch.add_job(live_job, "cron", args=["intraday"], day_of_week="mon-fri", hour=9, minute=25)   # day trade
     sch.add_job(live_job, "cron", args=["btst"], day_of_week="mon-fri", hour=15, minute=0)       # buy today, sell tomorrow
 
+    def rolling_job():
+        """Every 10 minutes 09:35-14:25: the day-trade scan again (adds new picks, later-day setups per slot)."""
+        import datetime as _dt
+        now = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=5, minutes=30)))
+        if now.time() < _dt.time(9, 35) or not auth.status()["logged_in"]:
+            return
+        from ..intraday import MarketClosed, run as live_scan
+        try:
+            out = live_scan("intraday", rolling=True)
+            if out["picks"] or out.get("shorts"):
+                logging.info("rolling scan: %s", out)
+        except MarketClosed as e:
+            logging.info("rolling scan skipped: %s", e)
+        except Exception:
+            logging.exception("rolling scan failed")
+
+    sch.add_job(rolling_job, "cron", day_of_week="mon-fri", hour="9-14", minute="5-55/10", max_instances=1,
+                coalesce=True)
+
     def purge_job():
         from ..housekeeping import run as purge
         purge()

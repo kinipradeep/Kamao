@@ -37,6 +37,40 @@ def _candles(symbols) -> dict[str, pd.DataFrame]:
     return out
 
 
+def _bars(days: int = 5) -> dict[str, pd.DataFrame]:
+    """15-minute candles for open intraday ideas that carry a pick time, so they're scored only on what came after
+    it. Downloaded when Zerodha is logged in; otherwise whatever is stored (else the daily candle, conservatively)."""
+    from .kite.store import Session, TradeIdea
+    since = dt.date.today() - dt.timedelta(days=days)
+    with Session() as s:
+        syms = sorted(set(s.scalars(select(TradeIdea.symbol).where(TradeIdea.r_multiple.is_(None),
+                                                                     TradeIdea.horizon == 0,
+                                                                     TradeIdea.made_at.is_not(None),
+                                                                     TradeIdea.made_on >= since))))
+    if not syms:
+        return {}
+    kite = None
+    try:
+        from .kite import auth
+        from .kite.client import get_client
+        kite = get_client() if auth.status()["logged_in"] else None
+    except Exception:
+        kite = None
+    from .kite.sync import candles, sync_history
+    out = {}
+    for sym in syms:
+        try:
+            if kite is not None:
+                sync_history(kite, sym, "15minute", start=since)
+            df = candles(sym, "15minute")
+        except Exception as e:
+            log.info("15-minute candles %s: %s", sym, e)
+            continue
+        if len(df):
+            out[sym] = df
+    return out
+
+
 def score_open(use_llm: bool = True, prices: dict | None = None) -> dict:
     """Close every matured idea against real prices, reward/penalise its setups, write post-mortems."""
     from .kite.store import Session, TradeIdea, init_db
@@ -46,7 +80,7 @@ def score_open(use_llm: bool = True, prices: dict | None = None) -> dict:
     if not syms:
         return {"closed": 0, "lessons": 0}
     prices = prices if prices is not None else _candles(syms)
-    closed = bot.outcomes(prices)
+    closed = bot.outcomes(prices, _bars())
     if closed:
         bot.learn(closed)
     lessons = 0

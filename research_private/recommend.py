@@ -424,14 +424,31 @@ def rec_thesis(recs, sym, pid):
     return ""
 
 
-def save(today: dt.date, out: dict) -> None:
-    """Replace today's lists, and register each pick as a scored trade idea for the learning loop."""
+def today_symbols(day: dt.date, horizons) -> set[str]:
+    from .kite.store import Recommendation, Session, init_db
+    init_db()
+    with Session() as s:
+        return set(s.scalars(select(Recommendation.symbol).where(Recommendation.run_on == day,
+                                                                 Recommendation.horizon.in_(list(horizons)))))
+
+
+def save(today: dt.date, out: dict, merge: bool = False) -> None:
+    """Replace today's lists (merge=True: keep them and append new stocks), and register each pick as a scored
+    trade idea for the learning loop."""
+    from sqlalchemy import func
     from .kite.store import Recommendation, Session, TradeIdea, init_db
     init_db()
     with Session() as s:                              # replace only the lists being saved (other scans keep theirs)
-        s.execute(delete(Recommendation).where(Recommendation.run_on == today, Recommendation.horizon.in_(list(out))))
+        if not merge:
+            s.execute(delete(Recommendation).where(Recommendation.run_on == today, Recommendation.horizon.in_(list(out))))
         for horizon, recs in out.items():
-            for rank, r in enumerate(recs, 1):
+            start = (s.scalar(select(func.max(Recommendation.rank)).where(Recommendation.run_on == today,
+                                                                          Recommendation.horizon == horizon)) or 0) \
+                if merge else 0
+            have = set(s.scalars(select(Recommendation.symbol).where(Recommendation.run_on == today,
+                                                                     Recommendation.horizon == horizon))) if merge else set()
+            recs = [r for r in recs if r["symbol"] not in have]
+            for rank, r in enumerate(recs, start + 1):
                 takes = [pid for pid, v in r["llm"].items() if v["verdict"] == "take"]
                 same = s.scalar(select(TradeIdea).where(TradeIdea.made_on == today, TradeIdea.symbol == r["symbol"]))
                 idea_id = same.id if same is not None else None
@@ -444,6 +461,7 @@ def save(today: dt.date, out: dict) -> None:
                     idea = TradeIdea(made_on=today, symbol=r["symbol"], p_up=float(r["p_up"] if r["p_up"] is not None else 0.5),
                                      exp_pct=float(r["exp_pct"] or 0.0), entry=r["entry"], stop=r["stop"], target=r["target"],
                                      horizon=r["hold_days"], qty_suggested=r["qty"], arms=arms,
+                                     made_at=(r.get("facts") or {}).get("at") or None,
                                      reasons=[f"{horizon}-term pick #{rank} (score {r['score']:.0f})"] + r["reasons"][:4])
                     s.add(idea)
                     s.flush()
