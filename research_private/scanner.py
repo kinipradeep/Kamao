@@ -38,8 +38,9 @@ class NoQuotes(RuntimeError):
     """Zerodha gave no prices: shown on the page with Zerodha's own reason."""
 
 
-PLAN_HINT = ("Live quotes and candles need the paid Kite Connect plan on the app you logged in with "
-             "(the free Personal plan has no market data).")
+PLAN_HINT = ("Live quotes and candles need the paid Kite Connect plan on the app they come from (the free "
+             "Personal plan has no market data). Kamao uses the kamao.env app (KITE_API_KEY) when it's logged in "
+             "today - Home -> 'Log in for market data' - and otherwise your own account's app.")
 
 
 def build_universe(kite, size: int = UNIVERSE_SIZE) -> list[str]:

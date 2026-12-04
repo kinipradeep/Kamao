@@ -5,7 +5,13 @@
 <form method="post" action="/kite/logout" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Disconnect Zerodha</button></form>
 {% else %}<p>Zerodha isn't connected today (sessions end at 06:00 IST).</p><a class="btn" href="/kite/login">Log in to Zerodha</a>{% endif %}
 {% if acct %}<p class="muted">Trading: {{ 'on' if (acct.trading_enabled and allow_orders) else 'off' }} · Max order ₹{{ '{:,.0f}'.format(acct.max_order_value) }} · {{ acct.max_orders_per_day }} orders/day · Risk per trade {{ acct.risk_per_trade_pct }}%</p>
-{% if why_off %}<p class="warn">Trading is off because: {{ why_off|join('; ') }}.</p>{% endif %}{% endif %}</div>
+{% if why_off %}<p class="warn">Trading is off because: {{ why_off|join('; ') }}.</p>{% endif %}
+<p class="muted">This login uses your account's own Kite app (API key …{{ my_key_tail }}), for your orders and portfolio.</p>{% endif %}</div>
+{% if data_app %}<div class="card"><h3>Market data login</h3>
+<p class="muted">Scans, the lab and the Autopilot's prices use the Kite app in kamao.env (API key …{{ data_app.key_tail }}, the paid one). It's a separate app from your account's, so it needs its own login each morning (same Zerodha user and password; sessions end at 06:00 IST).</p>
+{% if data_app.logged_in %}<p class="ok">Market data connected as <b>{{ data_app.user_id }}</b> until {{ data_app.expires_at }}.</p>
+<form method="post" action="/kite/logout" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="app_" value="data"><button class="btn ghost">Disconnect market data</button></form>
+{% else %}<p class="warn">Not logged in today: scans fall back to your account's app, which fails if that app is on the free plan.</p><a class="btn" href="/kite/login?app_=data">Log in for market data</a>{% endif %}</div>{% endif %}
 {% if summary %}<div class="card"><div class="row"><div>Invested<div class="big">₹{{ '{:,.0f}'.format(summary.invested) }}</div></div><div>Value<div class="big">₹{{ '{:,.0f}'.format(summary.value) }}</div></div>
 <div>P&amp;L<div class="big {{ 'pos' if summary.pnl >= 0 else 'neg' }}">₹{{ '{:,.0f}'.format(summary.pnl) }} ({{ '%.2f'|format(summary.pnl_pct) }}%)</div></div></div></div>{% endif %}
 {% if dacct %}<div class="card"><h3>Dhan · {{ dacct.label }}</h3>

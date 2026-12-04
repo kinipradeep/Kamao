@@ -336,6 +336,9 @@ def home(request: Request, u: PrivateUser = Depends(me)):
     return render(request, "p_home.html", u, st=st, acct=acct, holdings=hold.to_dict("records"), summary=summary,
                   research=can_see_research(u), allow_orders=settings.KITE_ALLOW_ORDERS, dacct=dacct, dst=dst,
                   why_off=trading.blockers(acct, "zerodha") if acct else [],
+                  data_app=auth.data_app() if u.role == "admin" and acct and settings.KITE_API_KEY
+                  and acct.api_key != settings.KITE_API_KEY else None,
+                  my_key_tail=(acct.api_key or "")[-4:] if acct else "",
                   dhold=dhold, derr=derr, dhan_orders=dhan.ALLOW_ORDERS)
 
 
@@ -387,8 +390,14 @@ def dhan_logout(request: Request, token: str = Form(""), u: PrivateUser = Depend
 
 # ------------------------------------------------------------------ Zerodha login (per person)
 @app.get("/kite/login")
-def kite_login(u: PrivateUser = Depends(me)):
-    acct_id = my_account_id(u)
+def kite_login(app_: str = "", u: PrivateUser = Depends(me)):
+    """?app_=data (admin): log in to the kamao.env app that scans, the lab and the Autopilot use for prices."""
+    if app_ == "data":
+        if u.role != "admin" or not settings.KITE_API_KEY:
+            raise HTTPException(403)
+        acct_id = None
+    else:
+        acct_id = my_account_id(u)
     state = secrets.token_urlsafe(24)
     _LOGIN_STATES[state] = (time.time(), u.id, acct_id)
     return RedirectResponse(auth.login_url(acct_id) + "&redirect_params=" + quote(f"state={state}"))
@@ -422,8 +431,11 @@ def kite_callback(request: Request, request_token: str = "", status: str = "", s
 
 
 @app.post("/kite/logout")
-def kite_logout(request: Request, token: str = Form(""), u: PrivateUser = Depends(me)):
+def kite_logout(request: Request, token: str = Form(""), app_: str = Form(""), u: PrivateUser = Depends(me)):
     check_csrf(request, token)
+    if app_ == "data" and u.role == "admin":
+        auth.logout(None)
+        return RedirectResponse("/", 303)
     auth.logout(my_account_id(u))
     return RedirectResponse("/", 303)
 
