@@ -127,8 +127,32 @@ class PendingStop(Base):
     order_id: Mapped[str] = mapped_column(String(32))
     ticket: Mapped[dict] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(10), default="waiting")   # waiting | placed | dropped
+    trail: Mapped[bool] = mapped_column(Boolean, default=False)          # trail this stop once placed (manual option)
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class TrailWatch(Base):
+    """A manual trade whose stop trails (ticked on the order ticket). Watched every minute until the stop fires,
+    the position is closed, or (intraday) the day ends."""
+    __tablename__ = "trail_watch"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    broker: Mapped[str] = mapped_column(String(8), default="zerodha")
+    symbol: Mapped[str] = mapped_column(String(32))
+    product: Mapped[str] = mapped_column(String(4))
+    side: Mapped[str] = mapped_column(String(4))                         # the entry side: BUY (long) | SELL (short)
+    qty: Mapped[int] = mapped_column(Integer)
+    entry: Mapped[float] = mapped_column(Float)
+    init_stop: Mapped[float] = mapped_column(Float)
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float | None] = mapped_column(Float)
+    best: Mapped[float] = mapped_column(Float)
+    stop_ref: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(10), default="active")    # active | done
+    note: Mapped[str | None] = mapped_column(Text)
+    opened_on: Mapped[dt.date] = mapped_column(Date)
 
 
 class OrderUpdate(Base):
@@ -336,6 +360,9 @@ class AutoPosition(Base):
     symbol: Mapped[str] = mapped_column(String(32), index=True)
     product: Mapped[str] = mapped_column(String(4))                     # CNC | MIS
     side: Mapped[str] = mapped_column(String(4), default="BUY", server_default="BUY")   # BUY (long) | SELL (short, MIS)
+    init_stop: Mapped[float | None] = mapped_column(Float)               # the stop at entry (1R); stop may trail from it
+    best: Mapped[float | None] = mapped_column(Float)                    # best price since entry (trailing)
+    trail: Mapped[bool] = mapped_column(Boolean, default=False)          # this position's stop trails
     qty: Mapped[int] = mapped_column(Integer)
     entry: Mapped[float] = mapped_column(Float)
     stop: Mapped[float] = mapped_column(Float)
@@ -449,7 +476,9 @@ _NEW_COLUMNS = {   # table -> {column: DDL}, added in place on databases created
                    "shorts_live": "BOOLEAN DEFAULT FALSE", "short_risk_pct": "FLOAT DEFAULT 0.25",
                    "max_shorts": "INTEGER DEFAULT 1", "short_exposure_pct": "FLOAT DEFAULT 20.0",
                    "short_daily_loss_pct": "FLOAT DEFAULT 1.0"},
-    "auto_positions": {"side": "VARCHAR(4) DEFAULT 'BUY'"},
+    "auto_positions": {"side": "VARCHAR(4) DEFAULT 'BUY'", "init_stop": "FLOAT", "best": "FLOAT",
+                       "trail": "BOOLEAN DEFAULT FALSE"},
+    "pending_stops": {"trail": "BOOLEAN DEFAULT FALSE"},
     "trade_ideas": {"made_at": "VARCHAR(5)"},
     "kite_accounts": {"allow_short": "BOOLEAN DEFAULT FALSE", "max_short_value": "FLOAT DEFAULT 25000.0"},
     "dhan_accounts": {"allow_short": "BOOLEAN DEFAULT FALSE", "max_short_value": "FLOAT DEFAULT 25000.0"},

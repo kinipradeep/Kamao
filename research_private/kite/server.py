@@ -554,11 +554,12 @@ def do_sync(request: Request, token: str = Form(""), u: PrivateUser = Depends(me
 
 
 # ------------------------------------------------------------------ trading (own account only)
-def _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source) -> trading.Ticket:
+def _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source, trail=False) -> trading.Ticket:
     num = lambda v: float(v) if v not in (None, "") else None
     return trading.Ticket(symbol=symbol.upper().strip(), side=side.upper(), qty=int(qty or 0),
                           order_type=order_type.upper(), price=num(price), product=product.upper(),
-                          stop_loss=num(stop_loss), target=num(target), source=(source or "manual")[:64])
+                          stop_loss=num(stop_loss), target=num(target), source=(source or "manual")[:64],
+                          trail=bool(trail))
 
 
 @app.get("/trade", response_class=HTMLResponse)
@@ -594,10 +595,11 @@ def trade_form(request: Request, symbol: str = "", side: str = "BUY", stop: str 
 def trade_preview(request: Request, token: str = Form(""), symbol: str = Form(...), side: str = Form("BUY"),
                   qty: str = Form("0"), order_type: str = Form("LIMIT"), price: str = Form(""),
                   product: str = Form("CNC"), stop_loss: str = Form(""), target: str = Form(""),
-                  source: str = Form("manual"), broker: str = Form("zerodha"), u: PrivateUser = Depends(me)):
+                  source: str = Form("manual"), broker: str = Form("zerodha"), trail: str = Form(""),
+                  u: PrivateUser = Depends(me)):
     check_csrf(request, token)
     try:
-        t = _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source)
+        t = _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source, trail == "yes")
         pv = trading.preview(u.id, t, broker="dhan" if broker == "dhan" else "zerodha")
     except (trading.TradeRefused, ValueError) as e:
         return render(request, "p_msg.html", u, msg=f"Order not previewed: {e}")
@@ -645,7 +647,10 @@ def orders(request: Request, u: PrivateUser = Depends(me)):
         else:
             q = None
         updates = s.scalars(q.order_by(OrderUpdate.received_at.desc()).limit(100)).all() if q is not None else []
-    return render(request, "p_orders.html", u, audit=audit, updates=updates)
+        from .store import TrailWatch
+        trails = s.scalars(select(TrailWatch).where(TrailWatch.user_id == u.id)
+                           .order_by(TrailWatch.id.desc()).limit(20)).all()
+    return render(request, "p_orders.html", u, audit=audit, updates=updates, trails=trails)
 
 
 # ------------------------------------------------------------------ research

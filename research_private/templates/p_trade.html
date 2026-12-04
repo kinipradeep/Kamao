@@ -13,5 +13,6 @@
 <label>Product<select name="product"><option value="CNC" {{ 'selected' if product != 'MIS' }}>Delivery (CNC)</option><option value="MIS" {{ 'selected' if product == 'MIS' }}>Intraday (MIS)</option></select></label>
 <label>Stop-loss<input name="stop_loss" type="number" step="0.05" value="{{ stop }}"></label>
 <label>Target (optional)<input name="target" type="number" step="0.05" value="{{ target }}"></label></div>
+<label><input type="checkbox" name="trail" value="yes" style="width:auto"> Trail my stop-loss: once the trade is up by what you risked, the stop moves to breakeven, then follows the price (intraday: last 15-minute low or VWAP; delivery: 10-day low or 2.5× the daily range under the high). It only ever tightens, and it's changed at {{ bname }} itself. Needs a limit price.</label>
 <button class="btn">Preview{% if why_off %} (no order can be sent yet){% else %} — you confirm on the next page{% endif %}</button>
 <p class="muted">Orders always go in two steps: check here, then one tap on <b>Confirm</b> sends it to {{ bname }}. The stop-loss goes in once the order has filled.</p></form></div>{% endblock %}

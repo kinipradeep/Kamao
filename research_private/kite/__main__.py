@@ -171,13 +171,19 @@ def schedule():
             logging.exception("autopilot cycle failed")
 
     def stops_job():
-        from ..trading import attach_pending_stops
+        from ..trading import attach_pending_stops, trail_manual
         try:
             done = attach_pending_stops()
             if done:
                 logging.info("stop-losses placed after fill: %s", done)
         except Exception:
             logging.exception("pending stop-losses failed")
+        try:
+            moved = trail_manual()
+            if moved:
+                logging.info("trailing stops moved: %s", moved)
+        except Exception:
+            logging.exception("trailing stops failed")
 
     def lab_job():
         from ..lab import run as lab_run
