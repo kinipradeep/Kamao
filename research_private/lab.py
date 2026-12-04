@@ -18,6 +18,10 @@ Strategies
   momentum_6m        monthly: top 10 by 6-month return (skipping the last month) among stocks above their 200-day
   intraday_orb       15-minute opening range breakout before 11:00 on above-average volume; stop range low
                      (max 1.5%); 2R; out at 15:15 (needs 15-minute candles)
+  intraday_orb_short the mirror image: opening range breakdown before 11:00 on above-average volume; sold
+                     short at the bar's close, stop range high (max 1.5% above), target 2R below, bought back at
+                     15:15 (MIS charges, slippage on both legs). Tested on every day, not only weak ones, so it
+                     has to work without the live market filter's help.
 """
 from __future__ import annotations
 import datetime as dt
@@ -245,8 +249,10 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
     return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()), "symbols": len(frames)}
 
 
-def run_orb(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
-    """Opening-range breakout on 15-minute candles (MIS charges)."""
+def run_orb(intraday: dict[str, pd.DataFrame], side: str = "BUY") -> tuple[bool, dict]:
+    """Opening-range breakout (BUY) or breakdown (SELL, intraday short) on 15-minute candles (MIS charges)."""
+    if side == "SELL":
+        return _run_orb_short(intraday)
     trades = []
     for sym, df in intraday.items():
         d = df.sort_values("date").copy()
@@ -292,8 +298,53 @@ def run_orb(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
     return ok, m
 
 
+def _run_orb_short(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
+    trades = []
+    for sym, df in intraday.items():
+        d = df.sort_values("date").copy()
+        d["date"] = pd.to_datetime(d["date"])
+        d["day"] = d.date.dt.date
+        avg_vol = d.groupby("day").volume.mean().shift(1).rolling(10).mean()
+        for day, g in d.groupby("day"):
+            g = g.reset_index(drop=True)
+            if len(g) < 10 or pd.isna(avg_vol.get(day)):
+                continue
+            hi, lo = float(g.high.iat[0]), float(g.low.iat[0])
+            for k in range(1, len(g)):
+                if g.date.iat[k].time() >= dt.time(11, 0):
+                    break
+                if g.close.iat[k] < lo and g.volume.iat[k] > avg_vol[day]:
+                    e = float(g.close.iat[k])
+                    stop = min(hi, e * 1.015)
+                    if stop <= e:
+                        break
+                    tgt = e - 2 * (stop - e)
+                    out, why = None, "time"
+                    for m in range(k + 1, len(g)):
+                        if g.high.iat[m] >= stop:              # stop first if both fall in one bar
+                            out, why = max(stop, float(g.open.iat[m])), "stop"
+                            break
+                        if g.low.iat[m] <= tgt:
+                            out, why = tgt, "target"
+                            break
+                        if g.date.iat[m].time() >= dt.time(15, 15):
+                            out = float(g.close.iat[m])
+                            break
+                    out = out if out is not None else float(g.close.iat[-1])
+                    trades.append({"symbol": sym, "date": pd.Timestamp(day), "entry": e, "exit": out, "reason": why,
+                                   "net": costs.net_return(e, out, product="MIS", value=POSITION_VALUE, side="SELL"),
+                                   "r": (e - out) / (stop - e)})
+                    break
+    if not trades:
+        return False, {"note": "no 15-minute candles yet (the lab downloads them when you're logged in to Zerodha)"}
+    days = sorted({t["date"] for t in trades})
+    ok, m = split_judge(trades, days[int(len(days) * (1 - OOS_SHARE))])
+    m["symbols"] = len(intraday)
+    return ok, m
+
+
 STYLE = {"swing_breakout": "swing", "swing_pullback": "swing", "btst_strong_close": "btst",
-         "momentum_6m": "momentum", "intraday_orb": "intraday"}
+         "momentum_6m": "momentum", "intraday_orb": "intraday", "intraday_orb_short": "intraday_short"}
 
 
 # ------------------------------------------------------------------ run + gate
@@ -343,6 +394,8 @@ def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, in
         intraday = intraday_candles(liquid, kite)
     ok, m = run_orb(intraday)
     results["intraday_orb"] = {"passed": ok, "metrics": m}
+    ok, m = run_orb(intraday, side="SELL")
+    results["intraday_orb_short"] = {"passed": ok, "metrics": m}
     init_db()
     with Session() as s:
         for name, r in results.items():

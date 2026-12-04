@@ -32,8 +32,10 @@ Then set <code>DHAN_ALLOW_ORDERS=1</code> in the server settings to allow Dhan o
 <button class="btn">Link Dhan account</button></form></div>
 {% for broker, items in (('zerodha', accts), ('dhan', daccts)) %}{% for uid, a in items.items() %}<div class="card"><h3>{{ a.label }} ({{ 'Dhan' if broker == 'dhan' else 'Zerodha' }}) — limits</h3><form method="post" action="/admin/accounts/{{ a.id }}"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="broker" value="{{ broker }}"><div class="row">
 <label>Max order value ₹<input name="max_order_value" type="number" value="{{ a.max_order_value|int }}"></label><label>Max orders/day<input name="max_orders_per_day" type="number" value="{{ a.max_orders_per_day }}"></label>
-<label>Max position % of account<input name="max_position_pct" type="number" step="0.5" value="{{ a.max_position_pct }}"></label><label>Risk per trade %<input name="risk_per_trade_pct" type="number" step="0.1" value="{{ a.risk_per_trade_pct }}"></label></div>
+<label>Max position % of account<input name="max_position_pct" type="number" step="0.5" value="{{ a.max_position_pct }}"></label><label>Risk per trade %<input name="risk_per_trade_pct" type="number" step="0.1" value="{{ a.risk_per_trade_pct }}"></label>
+<label>Max short order ₹<input name="max_short_value" type="number" value="{{ a.max_short_value|int }}"></label></div>
 <label><input type="checkbox" name="trading_enabled" value="yes" style="width:auto" {{ 'checked' if a.trading_enabled }}> Trading enabled</label>
-<label><input type="checkbox" name="allow_intraday" value="yes" style="width:auto" {{ 'checked' if a.allow_intraday }}> Allow intraday (MIS)</label><button class="btn ghost">Save</button></form></div>{% endfor %}{% endfor %}
+<label><input type="checkbox" name="allow_intraday" value="yes" style="width:auto" {{ 'checked' if a.allow_intraday }}> Allow intraday (MIS)</label>
+<label><input type="checkbox" name="allow_short" value="yes" style="width:auto" {{ 'checked' if a.allow_short }}> Allow short selling (intraday only: sell first, buy back the same day; needs intraday on)</label><button class="btn ghost">Save</button></form></div>{% endfor %}{% endfor %}
 {% include "p_emergency.html" %}
 {% include "p_audit.html" %}{% endblock %}

@@ -51,7 +51,11 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   opt-in, daily stop, drawdown kill and ladder; its real-money positions use mode "dhan". Same lab gate and decisions.
   Its decision engine (`decide.py`) weighs every candidate on all private evidence (lists, Chartink alerts, screens,
   forecast, live-logged AI verdicts, setup records as of that day) into P(win) after costs and EV; it may skip or
-  shrink a trade, never enlarge it. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore
+  shrink a trade, never enlarge it. Intraday shorts (owner decision, Dec 2026) are MIS only, never overnight in cash:
+  scan list "ishort" only on weak days, paper first; live needs the pot's separate shorts_live tick, the
+  `intraday_orb_short` lab pass and the account's allow_short + max_short_value; the pot's short limits
+  (short_risk_pct <= risk_per_trade_pct, max_shorts, short_exposure_pct, short_daily_loss_pct) are hard limits;
+  every short gets an exchange-side BUY stop on fill. Delivery SELLs of shares not held are refused. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore
   at EV >= 0. Training features must be point-in-time (no later results, no Chartink hits after the decision time).
 - Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant

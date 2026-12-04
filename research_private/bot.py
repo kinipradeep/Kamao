@@ -139,8 +139,23 @@ def skip(idea_id: int):
             s.commit()
 
 
+def is_short(idea) -> bool:
+    """Short ideas (intraday shorts) have their stop above the entry."""
+    return idea.stop > idea.entry
+
+
 def simulate(idea: TradeIdea, px: pd.DataFrame) -> tuple[str, float, dt.date] | None:
     d = px.sort_values("date")
+    if is_short(idea):                                  # intraday short: same day, stop counts first, out at the close
+        same = d[pd.to_datetime(d.date).dt.date == idea.made_on]
+        if same.empty:
+            return None
+        r = same.iloc[-1]
+        if r.high >= idea.stop:
+            return "stop", 1 - idea.stop / idea.entry, idea.made_on
+        if r.low <= idea.target:
+            return "target", 1 - idea.target / idea.entry, idea.made_on
+        return "time", 1 - float(r.close) / idea.entry, idea.made_on
     if idea.horizon == 0:                               # intraday: scored on the same day's candle, exit at the close
         same = d[pd.to_datetime(d.date).dt.date == idea.made_on]
         if same.empty:
@@ -176,7 +191,7 @@ def outcomes(prices: dict[str, pd.DataFrame]) -> list[int]:
             if not res:
                 continue
             i.outcome, i.ret, i.closed_on = res
-            i.r_multiple = i.ret / max((i.entry - i.stop) / i.entry, 1e-6)
+            i.r_multiple = i.ret / max(abs(i.entry - i.stop) / i.entry, 1e-6)
             if i.status in ("taken", "proposed"):
                 i.status = "closed" if i.status == "taken" else "skipped"
             closed.append(i.id)

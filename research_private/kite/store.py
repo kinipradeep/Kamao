@@ -67,6 +67,9 @@ class KiteAccount(Base):
     max_position_pct: Mapped[float] = mapped_column(Float, default=10.0)   # of account value
     risk_per_trade_pct: Mapped[float] = mapped_column(Float, default=1.0)  # for position sizing
     allow_intraday: Mapped[bool] = mapped_column(Boolean, default=False)
+    # intraday short selling (MIS only; sells shares you don't own and buys them back the same day)
+    allow_short: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_short_value: Mapped[float] = mapped_column(Float, default=25000.0)  # per short order
 
 
 class DhanAccount(Base):
@@ -86,6 +89,8 @@ class DhanAccount(Base):
     max_position_pct: Mapped[float] = mapped_column(Float, default=10.0)
     risk_per_trade_pct: Mapped[float] = mapped_column(Float, default=1.0)
     allow_intraday: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_short: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_short_value: Mapped[float] = mapped_column(Float, default=25000.0)
 
 
 class DhanSession(Base):
@@ -295,6 +300,13 @@ class AutoState(Base):
     halted_reason: Mapped[str | None] = mapped_column(Text)
     live_killed: Mapped[bool] = mapped_column(Boolean, default=False)   # drawdown stop: needs you to re-enable
     peak_equity: Mapped[dict] = mapped_column(JSON, default=dict)        # {"paper": n, "live": n}
+    # intraday shorts: their own limits on top of the pot's (the learning loop can't change these either)
+    shorts_paper: Mapped[bool] = mapped_column(Boolean, default=True)    # paper shorts (learning)
+    shorts_live: Mapped[bool] = mapped_column(Boolean, default=False)    # real shorts: separate explicit opt-in
+    short_risk_pct: Mapped[float] = mapped_column(Float, default=0.25)   # risk per short, % of the pot
+    max_shorts: Mapped[int] = mapped_column(Integer, default=1)           # open shorts at once
+    short_exposure_pct: Mapped[float] = mapped_column(Float, default=20.0)  # all open shorts, % of the pot
+    short_daily_loss_pct: Mapped[float] = mapped_column(Float, default=1.0)  # shorts stop for the day at this loss
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -307,6 +319,7 @@ class AutoPosition(Base):
     strategy: Mapped[str] = mapped_column(String(48))
     symbol: Mapped[str] = mapped_column(String(32), index=True)
     product: Mapped[str] = mapped_column(String(4))                     # CNC | MIS
+    side: Mapped[str] = mapped_column(String(4), default="BUY", server_default="BUY")   # BUY (long) | SELL (short, MIS)
     qty: Mapped[int] = mapped_column(Integer)
     entry: Mapped[float] = mapped_column(Float)
     stop: Mapped[float] = mapped_column(Float)
@@ -416,7 +429,13 @@ _NEW_USER_COLUMNS = {   # added after the first release; created in place on exi
 
 _NEW_COLUMNS = {   # table -> {column: DDL}, added in place on databases created before the column existed
     "order_audit": {"broker": "VARCHAR(8) DEFAULT 'zerodha'"},
-    "auto_state": {"broker": "VARCHAR(8) DEFAULT 'zerodha'"},
+    "auto_state": {"broker": "VARCHAR(8) DEFAULT 'zerodha'", "shorts_paper": "BOOLEAN DEFAULT TRUE",
+                   "shorts_live": "BOOLEAN DEFAULT FALSE", "short_risk_pct": "FLOAT DEFAULT 0.25",
+                   "max_shorts": "INTEGER DEFAULT 1", "short_exposure_pct": "FLOAT DEFAULT 20.0",
+                   "short_daily_loss_pct": "FLOAT DEFAULT 1.0"},
+    "auto_positions": {"side": "VARCHAR(4) DEFAULT 'BUY'"},
+    "kite_accounts": {"allow_short": "BOOLEAN DEFAULT FALSE", "max_short_value": "FLOAT DEFAULT 25000.0"},
+    "dhan_accounts": {"allow_short": "BOOLEAN DEFAULT FALSE", "max_short_value": "FLOAT DEFAULT 25000.0"},
 }
 
 

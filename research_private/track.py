@@ -20,7 +20,8 @@ from sqlalchemy import select
 from . import bot
 
 log = logging.getLogger("track")
-LABEL = {"short": "Short term", "long": "Long term", "intraday": "Day trade", "btst": "Buy today, sell tomorrow"}
+LABEL = {"short": "Short term", "long": "Long term", "intraday": "Day trade", "ishort": "Day-trade shorts",
+         "btst": "Buy today, sell tomorrow"}
 
 
 def _candles(symbols) -> dict[str, pd.DataFrame]:
@@ -131,6 +132,7 @@ def open_status(rows) -> dict[int, dict]:
         if after.empty:
             continue
         last = float(after.close.iloc[-1])
-        out[iid] = {"state": "open", "ret_pct": (last / i.entry - 1) * 100, "last": last}
+        ret = (1 - last / i.entry) if bot.is_short(i) else (last / i.entry - 1)
+        out[iid] = {"state": "open", "ret_pct": ret * 100, "last": last}
     return out
 
