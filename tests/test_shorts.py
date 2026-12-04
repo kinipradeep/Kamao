@@ -204,3 +204,29 @@ def test_live_short_needs_its_own_opt_in_lab_pass_and_the_accounts_short_permiss
         p = s.query(AutoPosition).filter_by(mode="live").one()
     assert p.status == "closed" and p.exit_reason == "time" and p.side == "SELL" and p.gross_pnl > 0
     assert "O2" in k.cancelled and k.orders[-1]["transaction_type"] == "BUY" and k.orders[-1]["order_type"] == "MARKET"
+
+
+def test_ds_chartink_alerts_feed_the_short_list_and_never_back_a_long():
+    from research_private import chartink
+    from research_private.kite import server
+    assert chartink.mode_for("DS Opening range breakdown") == "ishort"
+    assert chartink.setup_key("DS Opening range breakdown") == "ck_opening_range_breakdown"
+    d, quotes = short_market()
+    # a stock with no Kamao short setup of its own still makes the list from a DS alert, on a weak day
+    d["QUIET"] = daily(900, seed=9)
+    quotes = pd.concat([quotes, pd.DataFrame([q("QUIET", 900, 899, 903, 896, 897, 899.5, 900_000)])])
+    sh = {"weak": True, "fno": set(), "chartink": {"QUIET": ["DS Opening range breakdown"]}}
+    intraday.build(quotes, d, "intraday", at(9, 25), {}, {}, {}, {}, SIZING, shorts=sh)
+    quiet = next(r for r in sh["recs"] if r["symbol"] == "QUIET")
+    assert "ck_opening_range_breakdown" in quiet["setups"] and quiet["stop"] > quiet["entry"]
+    sh = {"weak": False, "fno": set(), "chartink": {"QUIET": ["DS Opening range breakdown"]}}
+    intraday.build(quotes, d, "intraday", at(9, 25), {}, {}, {}, {}, SIZING, shorts=sh)
+    assert sh["recs"] == []                                          # the alert doesn't override the market filter
+    assert server._chartink_rescan("ishort", at(12, 0)) is None      # outside the 09:20-11:00 window: no rescan
+    # evidence stays on its own side
+    ctx = {"lists": {}, "alerts": {"X": {"CK DT breakout"}}, "short_alerts": {"X": {"CK DS breakdown"}},
+           "short_lists": {}, "arms": {}, "regime_ok": 0.5}
+    base = dict(setups=[], llm={}, symbol="X", score=60.0, rr=2.0, p_up=None, flags=[], facts={})
+    long_ev = decide.gather(SimpleNamespace(horizon="intraday", **base), ctx)
+    short_ev = decide.gather(SimpleNamespace(horizon="ishort", **base), ctx)
+    assert long_ev.sources == ["CK DT breakout"] and short_ev.sources == ["CK DS breakdown"]

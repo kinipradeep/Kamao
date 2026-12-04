@@ -78,7 +78,7 @@ def lists_map(days: int = 7) -> dict[str, set[str]]:
     with Session() as s:
         for r in s.scalars(select(BrowserCapture).where(BrowserCapture.captured_on >= since,
                                                         BrowserCapture.source.like("screen:%"))):
-            if (r.data or {}).get("mode") == "intraday":
+            if (r.data or {}).get("mode") in ("intraday", "ishort"):
                 continue                                   # day-trade alerts are for that morning only
             out.setdefault(r.source.split(":", 1)[1], set()).update(r.data.get("symbols", []))
     return out

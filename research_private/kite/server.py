@@ -484,6 +484,7 @@ RESCAN_GAP = 300                                             # seconds between a
 def _chartink_rescan(mode: str, now: dt.datetime | None = None) -> str | None:
     """A day-trade or BTST alert inside its window starts that live scan (background), at most every 5 minutes,
     so the alert's stocks are analysed while the setup is fresh. Returns the mode started, if any."""
+    mode = "intraday" if mode == "ishort" else mode            # day-trade shorts come out of the intraday scan
     if mode not in LIVE_WINDOWS:
         return None
     t = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30)))

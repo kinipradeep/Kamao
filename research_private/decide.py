@@ -101,9 +101,12 @@ def context(day: dt.date, cutoff: dt.time | None = None, arms: dict | None = Non
     from .kite.store import ArmState, BrowserCapture, Recommendation, Session, init_db
     init_db()
     prev = _prev_trading_day(day)
-    ctx = {"lists": {}, "alerts": {}, "arms": {}, "regime_ok": None}
+    ctx = {"lists": {}, "alerts": {}, "short_alerts": {}, "arms": {}, "regime_ok": None}
     with Session() as s:
         for r in s.scalars(select(Recommendation).where(Recommendation.run_on == day)):
+            if r.horizon in SHORT_HORIZONS:                       # a short list never backs a long, and vice versa
+                ctx.setdefault("short_lists", {}).setdefault(r.symbol, set()).add(f"Kamao {r.horizon}")
+                continue
             ctx["lists"].setdefault(r.symbol, set()).add(f"Kamao {r.horizon}")
         for c in s.scalars(select(BrowserCapture).where(BrowserCapture.captured_on.in_((prev, day)),
                                                         BrowserCapture.source.like("screen:%"))):
@@ -114,7 +117,8 @@ def context(day: dt.date, cutoff: dt.time | None = None, arms: dict | None = Non
                     t = _hit_time(h.get("at"))
                     if c.captured_on == day and cutoff and t and t > cutoff:
                         continue                                   # not known yet at decision time
-                    ctx["alerts"].setdefault(h["symbol"], set()).add(name)
+                    side = "short_alerts" if (h.get("mode") or data.get("mode")) == "ishort" else "alerts"
+                    ctx[side].setdefault(h["symbol"], set()).add(name)
             else:
                 for sym in data.get("symbols", []):
                     ctx["alerts"].setdefault(sym, set()).add(name)
@@ -168,8 +172,11 @@ def gather(rec, ctx: dict) -> Evidence:
     setups = list(rec.setups or [])
     arms = [k if k.startswith("list:") else f"{prefix}:{k}" for k in setups] + \
            [f"{prefix}+{pid}" for pid, v in (rec.llm or {}).items() if v.get("verdict") == "take"]
-    sources = sorted((ctx["lists"].get(rec.symbol, set()) - {f"Kamao {horizon}"})
-                     | ctx["alerts"].get(rec.symbol, set())
+    short = horizon in SHORT_HORIZONS
+    lists = ctx.get("short_lists", {}) if short else ctx["lists"]
+    alerts = ctx.get("short_alerts", {}) if short else ctx["alerts"]
+    sources = sorted((lists.get(rec.symbol, set()) - {f"Kamao {horizon}"})
+                     | alerts.get(rec.symbol, set())
                      | {f"list {k[5:]}" for k in setups if k.startswith("list:")})
     views = list((rec.llm or {}).values())
     takes = sum(v.get("verdict") == "take" for v in views)
