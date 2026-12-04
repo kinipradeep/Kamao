@@ -953,3 +953,34 @@ def test_market_data_app_has_its_own_login_when_the_account_uses_another_app(peo
     with Session() as s:
         s.query(KiteSession).filter(KiteSession.account_id.is_(None)).delete()
         s.commit()
+
+
+def test_preview_with_a_free_plan_account_app_uses_the_data_app_for_prices(people, fake, monkeypatch):
+    """The account's own Kite app may be the free Personal plan (orders yes, prices no): preview must not crash."""
+    from research_private.kite import server
+    monkeypatch.setattr(ksettings, "KITE_ALLOW_ORDERS", True)
+    a1 = people["a1"]
+    login_kite(a1.id, fake)
+    enable(a1.id, allow_intraday=True, max_order_value=1e6, max_position_pct=100.0)
+
+    class NoData(type(fake)):
+        def quote(self, keys):
+            raise PermissionError("Insufficient permission for that call.")
+
+    free = NoData()
+    monkeypatch.setattr(trading, "client", lambda broker, acct_id, allow_orders=False: free)
+    monkeypatch.setattr(trading, "get_client", lambda *a, **k: fake)            # the paid data app
+    t = trading.Ticket(symbol="TCS", side="BUY", qty=1, price=100.0, stop_loss=95.0)
+    pv = trading.preview(people["admin"].id, t, now=MARKET)
+    assert pv["ltp"] and "confirm_token" in pv
+    monkeypatch.setattr(trading, "get_client", lambda *a, **k: free)           # no data app logged in either
+    with pytest.raises(trading.TradeRefused, match="Log in for market data"):
+        trading.preview(people["admin"].id, t, now=MARKET)
+    server._tries.clear()
+    admin, _ = _admin_client(server.app)
+    r = admin.post("/trade/preview", data={"token": _tok(admin, "/trade"), "symbol": "TCS", "side": "BUY", "qty": "1",
+                                           "order_type": "LIMIT", "price": "100", "product": "CNC", "stop_loss": "95"})
+    assert r.status_code == 200 and "Order not previewed" in r.text
+    monkeypatch.setattr(trading, "preview", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    r = admin.post("/trade/preview", data={"token": _tok(admin, "/trade"), "symbol": "TCS", "qty": "1"})
+    assert r.status_code == 200 and "RuntimeError" in r.text                     # never a bare 500

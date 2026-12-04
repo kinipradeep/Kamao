@@ -353,8 +353,18 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
             dlive_ok = False
     pots = [(st, kite)] + ([(dst, dhan_client)] if dst else [])
     open_syms = {p.symbol for m in ("paper", "live", "dhan") for p in positions(m)}
+    data = kite
+    if quotes is None and st.account_id:              # prices from the data app: the account's own app may be on
+        try:                                           # the free plan (orders, no market data)
+            from .kite.client import get_client
+            data = get_client()
+        except Exception:
+            data = kite
     if quotes is None:
-        quotes = _ltp(kite, open_syms)
+        quotes = _ltp(data, open_syms) or (_ltp(kite, open_syms) if data is not kite else {})
+        if open_syms and not quotes:
+            report["notes"].append("no live prices (log in for market data on Home); exchange stops still protect "
+                                   "live positions")
     # 1. exits (always run, even when halted, so positions are managed)
     for pst, client in pots:
         for mode in POT_MODES[pst.broker]:
@@ -389,8 +399,8 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
         cands += from_lists(style, today)
     if cands:
         need = {c.symbol for c in cands} - set(quotes)
-        if need and kite is not None:
-            quotes.update(_ltp(kite, need))
+        if need and data is not None:
+            quotes.update(_ltp(data, need))
     weighed = weigh(cands, today, now)
     report["decisions"] = [{"symbol": c.symbol, "style": c.style, "p": round(c.p, 3), "ev": round(c.ev, 2), "why": c.why}
                            for c, rec, _, v in weighed if rec is not None and (v.take or v.explore)]
