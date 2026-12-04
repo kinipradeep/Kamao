@@ -4,7 +4,8 @@
 <form method="post" action="/sync" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Refresh my portfolio</button></form>
 <form method="post" action="/kite/logout" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Disconnect Zerodha</button></form>
 {% else %}<p>Zerodha isn't connected today (sessions end at 06:00 IST).</p><a class="btn" href="/kite/login">Log in to Zerodha</a>{% endif %}
-{% if acct %}<p class="muted">Trading: {{ 'on' if (acct.trading_enabled and allow_orders) else 'off' }} · Max order ₹{{ '{:,.0f}'.format(acct.max_order_value) }} · {{ acct.max_orders_per_day }} orders/day · Risk per trade {{ acct.risk_per_trade_pct }}%</p>{% endif %}</div>
+{% if acct %}<p class="muted">Trading: {{ 'on' if (acct.trading_enabled and allow_orders) else 'off' }} · Max order ₹{{ '{:,.0f}'.format(acct.max_order_value) }} · {{ acct.max_orders_per_day }} orders/day · Risk per trade {{ acct.risk_per_trade_pct }}%</p>
+{% if why_off %}<p class="warn">Trading is off because: {{ why_off|join('; ') }}.</p>{% endif %}{% endif %}</div>
 {% if summary %}<div class="card"><div class="row"><div>Invested<div class="big">₹{{ '{:,.0f}'.format(summary.invested) }}</div></div><div>Value<div class="big">₹{{ '{:,.0f}'.format(summary.value) }}</div></div>
 <div>P&amp;L<div class="big {{ 'pos' if summary.pnl >= 0 else 'neg' }}">₹{{ '{:,.0f}'.format(summary.pnl) }} ({{ '%.2f'|format(summary.pnl_pct) }}%)</div></div></div></div>{% endif %}
 {% if dacct %}<div class="card"><h3>Dhan · {{ dacct.label }}</h3>

@@ -130,6 +130,7 @@ render_settings() {
   SUMMARY="$(python3 "$KAMAO_DIR/deploy/render_env.py" --repo "$KAMAO_DIR" --config "$KAMAO_CONFIG" \
              --ip "${PUBLIC_IP:-}")"
   mkdir -p "$KAMAO_DIR/inbox"
+  log "Order switches: $(summary "['orders']")   (KITE_ALLOW_ORDERS / DHAN_ALLOW_ORDERS in $KAMAO_CONFIG)"
 }
 summary() { python3 -c "import json,sys; print(json.loads(sys.argv[1])$1)" "$SUMMARY"; }
 

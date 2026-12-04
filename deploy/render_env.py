@@ -50,18 +50,33 @@ PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDE
            "INTRADAY_MIN_SCORE", "SHORT_TOP_N", "SHORT_MIN_VALUE_CR"]
 
 
-def parse(path: Path) -> dict:
-    out = {}
+class ConfigError(SystemExit):
+    pass
+
+
+def parse(path: Path, strict: bool = False) -> dict:
+    """KEY=value lines. Unquoted values lose a trailing ' # comment'. strict (your kamao.env): a key set twice
+    with different values, or several settings on one line, stops the install with a clear message instead
+    of silently using the last one (e.g. KITE_ALLOW_ORDERS=1 near the top, the template's =0 further down)."""
+    out, seen, errs = {}, {}, []
     if path and path.exists():
-        for line in path.read_text().splitlines():
+        for n, line in enumerate(path.read_text().splitlines(), 1):
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            v = v.strip()
+            k, v = k.strip(), v.strip()
             if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
                 v = v[1:-1]
-            out[k.strip()] = v
+            else:
+                v = re.sub(r"\s+#.*$", "", v)
+                if strict and re.search(r"\s[A-Z][A-Z0-9_]{2,}=", v):
+                    errs.append(f"line {n}: put each setting on its own line ({line[:60]})")
+            if strict and k in out and out[k] != v:
+                errs.append(f"{k} is set twice (line {seen[k]}: {out[k]!r}, line {n}: {v!r}); keep only one")
+            out[k], seen[k] = v, n
+    if errs:
+        raise ConfigError(f"Problems in {path}:\n  - " + "\n  - ".join(errs))
     return out
 
 
@@ -124,7 +139,7 @@ def write(path: Path, keys: list[str], values: dict, header: str):
 
 def render(repo: Path, config: Path | None, ip: str, environ: dict) -> dict:
     existing = {**parse(repo / ".env"), **parse(repo / ".env.private")}
-    cfg = parse(config) if config else {}
+    cfg = parse(config, strict=True) if config else {}
     v = {}
     for k, d in DEFAULTS.items():
         old = None if k in NOT_FROM_EXISTING else existing.get(k)
@@ -154,6 +169,7 @@ def render(repo: Path, config: Path | None, ip: str, environ: dict) -> dict:
             "backup_encrypted": bool(v["KAMAO_BACKUP_AGE_RECIPIENT"]), "private_url": v["PRIVATE_PUBLIC_URL"],
             "private_domain": v["PRIVATE_DOMAIN"], "generated": generated,
             "readonly_password": v["READONLY_DB_PASSWORD"], "kite_configured": bool(v["KITE_API_KEY"]),
+            "orders": {"zerodha": v["KITE_ALLOW_ORDERS"] == "1", "dhan": v["DHAN_ALLOW_ORDERS"] == "1"},
             "ai": [p for p in ("ANTHROPIC", "GEMINI", "OPENAI") if v[f"{p}_API_KEY"]]}
 
 

@@ -215,7 +215,18 @@ def test_manual_dhan_order_previews_on_zerodha_quotes_and_is_audited_as_dhan(own
     pv = trading.preview(uid, t, kite=k, now=at(10, 0), broker="dhan")
     assert pv["broker"] == "dhan" and not pv["problems"] and pv["margin"] == 1234.5 and pv["equity"] == 75000.0
     res = trading.confirm(uid, pv["confirm_token"], kite=k)
-    assert res["order_id"] == "D1" and res["broker"] == "dhan" and res["stop"]["gtt"].startswith("F")
+    # not filled yet: no stop at Dhan (it could sell shares you don't hold); it waits for the fill
+    assert res["order_id"] == "D1" and res["broker"] == "dhan" and res["stop"] == {"pending": True}
+    assert not fake.forever
+    from research_private.kite.store import PendingStop
+    with Session() as s:                                   # the test clock is fixed; the row's own clock isn't
+        s.query(PendingStop).filter_by(order_id="D1").update({"created_at": at(10, 0)})
+        s.commit()
+    assert trading.attach_pending_stops(now=at(10, 1), clients={("dhan", aid): k}) == []
+    fake.order_status["D1"] = {"orderStatus": "TRADED", "filledQty": 2, "averageTradedPrice": 1600.5}
+    done = trading.attach_pending_stops(now=at(10, 2), clients={("dhan", aid): k})
+    assert len(done) == 1 and done[0]["gtt"].startswith("F") and len(fake.forever) == 1
+    assert trading.attach_pending_stops(now=at(10, 3), clients={("dhan", aid): k}) == []     # only once
     with Session() as s:
         acts = [(a.action, a.broker) for a in s.query(OrderAudit).filter_by(account_id=aid, broker="dhan")]
     assert ("place", "dhan") in acts and ("gtt", "dhan") in acts

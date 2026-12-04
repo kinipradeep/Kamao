@@ -151,6 +151,15 @@ def schedule():
         except Exception:
             logging.exception("autopilot cycle failed")
 
+    def stops_job():
+        from ..trading import attach_pending_stops
+        try:
+            done = attach_pending_stops()
+            if done:
+                logging.info("stop-losses placed after fill: %s", done)
+        except Exception:
+            logging.exception("pending stop-losses failed")
+
     def lab_job():
         from ..lab import run as lab_run
         try:
@@ -170,6 +179,8 @@ def schedule():
     # every minute 09:15-15:30 (exits, limits, entries in each style's window); max_instances=1 so passes never overlap
     sch.add_job(autopilot_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
     sch.add_job(lab_job, "cron", day_of_week="sat", hour=6, minute=10)                         # weekly backtests
+    # manual orders: place the stop-loss once the entry has filled
+    sch.add_job(stops_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
     logging.info("private scheduler started")
     sch.start()
 

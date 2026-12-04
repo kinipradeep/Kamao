@@ -13,3 +13,13 @@ os.environ.update(PRIVATE_DATA_DIR=str(_TMP), PRIVATE_DATABASE_URL=f"sqlite:///{
 # (test_e2e / test_security still choose their own).
 os.environ.setdefault("DATA_DIR", str(_TMP / "public"))
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TMP / 'public.db'}")
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_fill_wait(monkeypatch):
+    """Manual confirms poll the broker for a few seconds for the fill; the fakes answer at once."""
+    from research_private import trading
+    monkeypatch.setattr(trading, "FILL_WAIT_S", 0.0)

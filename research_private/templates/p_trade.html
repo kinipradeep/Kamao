@@ -1,7 +1,7 @@
 {% extends "p_base.html" %}{% block body %}<div class="card"><h2>Order ticket</h2>
 {% set bname = 'Dhan' if broker == 'dhan' else 'Zerodha' %}
 {% if has_dhan and has_zerodha %}<p>Account: {% for b, n in (('zerodha', 'Zerodha'), ('dhan', 'Dhan')) %}<a class="btn {{ '' if broker == b else 'ghost' }}" href="/trade?broker={{ b }}&symbol={{ symbol|urlencode }}&side={{ side }}&price={{ price }}&stop={{ stop }}&target={{ target }}&product={{ product }}&source={{ source|urlencode }}">{{ n }}</a> {% endfor %}</p>{% endif %}
-{% if not acct %}<p class="warn">No {{ bname }} account linked to you.</p>{% elif not (acct.trading_enabled and allow_orders) %}<p class="warn">Trading is off for your {{ bname }} account{% if not allow_orders %} (server switch {{ 'DHAN' if broker == 'dhan' else 'KITE' }}_ALLOW_ORDERS=0){% endif %}. You can still preview.</p>{% endif %}
+{% if not acct %}<p class="warn">No {{ bname }} account linked to you.</p>{% elif why_off %}<div class="warn"><b>Preview only right now</b>, because:<ul>{% for w in why_off %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
 {% if broker == 'dhan' %}<p class="muted">Dhan order: prices and checks use Zerodha's quotes, so log in to Zerodha today too. The stop-loss is placed as a Dhan Forever order.</p>{% endif %}
 {% if suggestion is not none %}<p class="ok">Suggested size: <b>{{ suggestion }}</b> shares (risks about {{ acct.risk_per_trade_pct }}% of your account if the stop-loss hits).</p>{% endif %}
 <form method="post" action="/trade/preview"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="source" value="{{ source }}"><input type="hidden" name="broker" value="{{ broker }}">
@@ -13,4 +13,5 @@
 <label>Product<select name="product"><option value="CNC" {{ 'selected' if product != 'MIS' }}>Delivery (CNC)</option><option value="MIS" {{ 'selected' if product == 'MIS' }}>Intraday (MIS)</option></select></label>
 <label>Stop-loss<input name="stop_loss" type="number" step="0.05" value="{{ stop }}"></label>
 <label>Target (optional)<input name="target" type="number" step="0.05" value="{{ target }}"></label></div>
-<button class="btn">Preview (no order sent)</button></form></div>{% endblock %}
+<button class="btn">Preview{% if why_off %} (no order can be sent yet){% else %} — you confirm on the next page{% endif %}</button>
+<p class="muted">Orders always go in two steps: check here, then one tap on <b>Confirm</b> sends it to {{ bname }}. The stop-loss goes in once the order has filled.</p></form></div>{% endblock %}

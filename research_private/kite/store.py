@@ -116,6 +116,21 @@ class OrderAudit(Base):
     broker: Mapped[str] = mapped_column(String(8), default="zerodha", server_default="zerodha")
 
 
+class PendingStop(Base):
+    """A manual order whose stop-loss waits for the entry to fill (a stop sent before the fill could sell
+    shares you don't hold, or open a short). Checked right after confirm and then every minute."""
+    __tablename__ = "pending_stops"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    broker: Mapped[str] = mapped_column(String(8), default="zerodha")
+    order_id: Mapped[str] = mapped_column(String(32))
+    ticket: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(10), default="waiting")   # waiting | placed | dropped
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class OrderUpdate(Base):
     """Order status pushed by Zerodha to /kite/postback (checksum-verified), for the person's own account."""
     __tablename__ = "order_updates"
