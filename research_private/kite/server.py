@@ -500,6 +500,38 @@ def _chartink_rescan(mode: str, now: dt.datetime | None = None) -> str | None:
     return mode
 
 
+_STATIC = Path(__file__).resolve().parents[1] / "static"
+_QUOTE_CACHE: dict = {"at": 0.0, "prices": {}, "error": None, "stamp": ""}
+QUOTE_TTL_S = 15
+_SYM = __import__("re").compile(r"[A-Z0-9&\-]{1,32}")
+
+
+@app.get("/static/live.js")
+def live_js(u: PrivateUser = Depends(me)):
+    from fastapi.responses import FileResponse
+    return FileResponse(_STATIC / "live.js", media_type="application/javascript")
+
+
+@app.get("/api/quotes")
+def api_quotes(s: str = "", u: PrivateUser = Depends(me)):
+    """Last prices for up to 60 NSE symbols, from the market-data login (cached 15 s for everyone)."""
+    syms = [x for x in dict.fromkeys(p.strip().upper() for p in s.split(",")) if _SYM.fullmatch(x)][:60]
+    now = time.time()
+    c = _QUOTE_CACHE
+    missing = [x for x in syms if x not in c["prices"]]
+    if syms and (now - c["at"] > QUOTE_TTL_S or missing):
+        try:
+            from .client import get_client
+            want = sorted(set(syms) | (set(c["prices"]) if now - c["at"] <= QUOTE_TTL_S else set()))[:200]
+            got = get_client().ltp([f"NSE:{x}" for x in want])
+            c.update(prices={k.split(":", 1)[1]: float(v["last_price"]) for k, v in got.items()}, at=now, error=None,
+                     stamp=dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).strftime("%H:%M:%S"))
+        except Exception as e:                         # not logged in / free plan: say so on the page
+            c.update(error=f"{type(e).__name__}: {str(e)[:120]}", at=now)
+    return JSONResponse({"prices": {x: c["prices"][x] for x in syms if x in c["prices"]}, "at": c["stamp"],
+                         "error": c["error"]})
+
+
 @app.get("/healthz", response_class=PlainTextResponse)
 def healthz():
     return "ok"

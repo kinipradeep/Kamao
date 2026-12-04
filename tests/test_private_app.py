@@ -984,3 +984,33 @@ def test_preview_with_a_free_plan_account_app_uses_the_data_app_for_prices(peopl
     monkeypatch.setattr(trading, "preview", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     r = admin.post("/trade/preview", data={"token": _tok(admin, "/trade"), "symbol": "TCS", "qty": "1"})
     assert r.status_code == 200 and "RuntimeError" in r.text                     # never a bare 500
+
+
+def test_live_prices_endpoint_and_page_hooks(people, fake, monkeypatch):
+    from research_private.kite import server
+    server._tries.clear()
+    server._QUOTE_CACHE.update(at=0.0, prices={}, error=None, stamp="")
+    calls = []
+
+    class Data:
+        def ltp(self, keys):
+            calls.append(list(keys))
+            return {k: {"last_price": 101.5} for k in keys}
+
+    monkeypatch.setattr("research_private.kite.client.get_client", lambda *a, **k: Data())
+    admin, _ = _admin_client(server.app)
+    r = admin.get("/api/quotes?s=TCS,infy,BAD SYMBOL!,TCS").json()
+    assert r["prices"] == {"TCS": 101.5, "INFY": 101.5} and r["error"] is None and r["at"]
+    admin.get("/api/quotes?s=TCS")
+    assert len(calls) == 1                                                      # cached for 15 s
+    js = admin.get("/static/live.js")
+    assert js.status_code == 200 and "data-live" in js.text and "javascript" in js.headers["content-type"]
+    assert '<script src="/static/live.js"' in admin.get("/autopilot").text
+    assert TestClient(server.app).get("/api/quotes?s=TCS", follow_redirects=False).status_code in (302, 303, 401)
+    server._QUOTE_CACHE.update(at=0.0, prices={})
+
+    def down(*a, **k):
+        raise RuntimeError("no session")
+    monkeypatch.setattr("research_private.kite.client.get_client", down)
+    r = admin.get("/api/quotes?s=WIPRO").json()
+    assert r["prices"] == {} and "no session" in r["error"]                     # the page says why, no 500
