@@ -62,7 +62,27 @@ def complete_login(request_token: str, account_id: int | None = None, client=Non
     return {"user_id": sess.get("user_id"), "expires_at": expiry_for(now)}
 
 
+def data_account(account_id: int | None = None, now: dt.datetime | None = None) -> int | None:
+    """Which login market-data jobs use when no account is named (scans, recommendations, lab, Autopilot
+    quotes): the default app from .env.private if it has a session today, otherwise the admin's own linked
+    Zerodha account. A named account is always used as is."""
+    if account_id is not None or _latest_row(None, now) is not None:
+        return account_id
+    from .store import PrivateUser
+    init_db()
+    with Session() as s:
+        admin = s.scalar(select(PrivateUser).where(PrivateUser.role == "admin").order_by(PrivateUser.id).limit(1))
+        acct = s.scalar(select(KiteAccount).where(KiteAccount.owner_id == admin.id)) if admin else None
+    if acct is not None and _latest_row(acct.id, now) is not None:
+        return acct.id
+    return None
+
+
 def latest_session(account_id: int | None = None, now: dt.datetime | None = None) -> KiteSession | None:
+    return _latest_row(data_account(account_id, now), now)
+
+
+def _latest_row(account_id: int | None = None, now: dt.datetime | None = None) -> KiteSession | None:
     now = now or dt.datetime.now(dt.timezone.utc)
     init_db()
     with Session() as s:
@@ -90,8 +110,9 @@ def status(account_id: int | None = None, now: dt.datetime | None = None) -> dic
 
 
 def logout(account_id: int | None = None, client=None):
-    """Invalidate the token at Zerodha and drop it locally."""
-    token = current_token(account_id)
+    """Invalidate the token at Zerodha and drop it locally (exactly this account's; no fallback)."""
+    row = _latest_row(account_id)
+    token = decrypt(row.token_encrypted) if row else None
     if token:
         k = client or client_for(account_id)
         k.set_access_token(token)
