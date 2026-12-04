@@ -195,6 +195,15 @@ class DhanKite:
         self._guard("cancel_order")
         return self.http.call("DELETE", f"/orders/{order_id}", order=True)
 
+    def modify_order(self, variety="regular", order_id=None, order_type="SL", quantity=0, price=None,
+                     trigger_price=None, validity="DAY", **_):
+        """Move a pending order (used to trail a stop-loss). Dhan: PUT /orders/{id}."""
+        self._guard("modify_order")
+        body = {"orderId": str(order_id), "orderType": ORDER_TYPE[order_type.upper()], "legName": "ENTRY_LEG",
+                "quantity": int(quantity), "price": float(price or 0), "disclosedQuantity": 0,
+                "triggerPrice": float(trigger_price or 0), "validity": validity.upper()}
+        return self.http.call("PUT", f"/orders/{order_id}", body, order=True)
+
     def order_history(self, order_id):
         """Kite shape: a list whose last element has status / average_price / filled_quantity / status_message."""
         o = _one(self.http.call("GET", f"/orders/{order_id}")) or {}
@@ -240,6 +249,18 @@ class DhanKite:
                                                           "REJECTED": "rejected"}.get(st, "active")}
         # gone from the active list: it fired (the exit trade shows in the trade book) or was removed
         return {"id": str(trigger_id), "status": "triggered"}
+
+    def modify_gtt(self, trigger_id=None, trigger_type="single", tradingsymbol="", exchange="NSE", trigger_values=(),
+                   last_price=None, orders=()):
+        """Move the stop of a Forever order (trailing). Only the stop leg changes: in an OCO that's the second leg
+        (STOP_LOSS_LEG); a single Forever order is all stop (TARGET_LEG is Dhan's name for its only leg)."""
+        self._guard("modify_gtt")
+        stop = list(orders)[0]
+        body = {"orderId": str(trigger_id), "orderFlag": "OCO" if trigger_type == "two-leg" else "SINGLE",
+                "orderType": "LIMIT", "legName": "STOP_LOSS_LEG" if trigger_type == "two-leg" else "TARGET_LEG",
+                "quantity": int(stop["quantity"]), "price": float(stop["price"]), "disclosedQuantity": 0,
+                "triggerPrice": float(trigger_values[0]), "validity": "DAY"}
+        return self.http.call("PUT", f"/forever/orders/{trigger_id}", body, order=True)
 
     def delete_gtt(self, trigger_id):
         self._guard("delete_gtt")

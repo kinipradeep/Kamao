@@ -42,6 +42,11 @@ Hard limits (code + settings; the learning loop can't change them)
   * every live entry gets an exchange-side stop (GTT for delivery, SL order for intraday) once it fills
   * scale ladder: after every 20 closed live trades, live_fraction steps 10% -> 25% -> 50% -> 100% if the last
     20 made money (profit factor >= 1.2) and drawdown is under half the limit; it steps back after a losing 20
+Trailing stops (trail.py): the stop only ever tightens. At +1R it moves to breakeven plus costs; past +1.5R it
+follows the price (intraday: last 15-minute low or VWAP; delivery: 10-day low or 2.5 ATR under the best price).
+A style trails (paper and real money alike, so paper shows what real money would do) only if the lab's trailing
+version passed and beat its fixed exits out of sample; the broker's stop (SL order / GTT / Forever order) is moved in place.
+
 Every action is in the activity log and the Autopilot page.
 """
 from __future__ import annotations
@@ -425,6 +430,10 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
         need = {c.symbol for c in cands} - set(quotes)
         if need and data is not None:
             quotes.update(_ltp(data, need))
+    report["trails"] = []
+    for pst, client in pots:
+        for mode in POT_MODES[pst.broker]:
+            report["trails"] += _trail(mode, pst, now, quotes, client, data)
     weighed = weigh(cands, today, now)
     report["decisions"] = [{"symbol": c.symbol, "style": c.style, "p": round(c.p, 3), "ev": round(c.ev, 2), "why": c.why}
                            for c, rec, _, v in weighed if rec is not None and (v.take or v.explore)]
@@ -577,10 +586,12 @@ def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | Non
     exit_by = today if product == "MIS" else _add_trading_days(today, 1 if c.style == "btst" else
                                                                       (31 if c.style == "momentum" else max(c.hold_days, 1)))
     slip = (1 - costs.SLIPPAGE) if short else (1 + costs.SLIPPAGE)
+    trails = c.style not in ("momentum", "btst") and trails_live(c.style)     # paper follows the lab's choice too
     pos = AutoPosition(mode=mode, style=c.style, strategy=c.strategy, symbol=c.symbol, product=product, qty=qty,
-                       side="SELL" if short else "BUY",
+                       side="SELL" if short else "BUY", init_stop=round(stop, 2), best=round(entry, 2), trail=trails,
                        entry=round(entry * slip if mode == "paper" else entry, 2), stop=round(stop, 2),
-                       target=round(c.target, 2) if c.target else None, opened_on=today, opened_at=now,
+                       target=round(c.target, 2) if c.target and not trails else None,    # trailing: no cap
+                       opened_on=today, opened_at=now,
                        exit_by=exit_by, status="open" if mode == "paper" else "pending", reco_id=c.reco_id)
     if mode in LIVE:
         from .trading import Ticket, TradeRefused, auto_place
@@ -621,7 +632,7 @@ def _manage(mode, st, now, quotes, kite) -> list[dict]:
             hit_stop = ltp >= p.stop if short else ltp <= p.stop
             hit_target = bool(p.target) and (ltp <= p.target if short else ltp >= p.target)
             if hit_stop and mode == "paper":
-                reason, price = "stop", max(ltp, p.stop) if short else min(ltp, p.stop)
+                reason, price = _stop_reason(p), max(ltp, p.stop) if short else min(ltp, p.stop)
             elif hit_target and (mode == "paper" or p.product == "MIS"):
                 reason, price = "target", ltp
             elif p.product == "MIS" and t >= dt.time(15, 15):
@@ -645,6 +656,50 @@ def _manage(mode, st, now, quotes, kite) -> list[dict]:
                     continue
                 _close(p, price, reason, now, s)
             out.append({"mode": mode, "symbol": p.symbol, "reason": reason, "pnl": p.pnl})
+        s.commit()
+    return out
+
+
+def _stop_reason(p) -> str:
+    """'trail' when the stop that closed it had moved from where it started."""
+    return "trail" if p.init_stop and abs(p.stop - p.init_stop) > 1e-6 else "stop"
+
+
+def trails_live(style: str) -> bool:
+    return lab.trailing_wins(LAB_FOR.get(style, ()))
+
+
+def _trail(mode, st, now, quotes, kite, data) -> list[dict]:
+    """Tighten each trailing position's stop (never loosen); for real money, move the broker's stop first."""
+    from . import trail
+    out = []
+    with Session() as s:
+        for p in s.scalars(select(AutoPosition).where(AutoPosition.mode == mode, AutoPosition.status == "open",
+                                                      AutoPosition.trail.is_(True))).all():
+            ltp = quotes.get(p.symbol)
+            if not ltp:
+                continue
+            short = _short(p)
+            p.best = min(p.best or p.entry, ltp) if short else max(p.best or p.entry, ltp)
+            ctx = trail.context(data, p.symbol, p.product, now)
+            new = trail.level(p.side or "BUY", p.entry, p.init_stop or p.stop, p.best, p.stop, p.product, **ctx)
+            if not trail.worth_moving(p.side or "BUY", p.stop, new, ltp):
+                continue
+            new = round(new, 2)
+            if mode in LIVE:
+                if not p.stop_ref or kite is None:
+                    continue
+                try:
+                    trail.move_at_broker(kite, p.product, p.stop_ref, p.side or "BUY", p.qty, p.symbol, new, ltp,
+                                         p.target, broker=LIVE[mode])
+                except Exception as e:                 # the old stop stays in place at the broker
+                    p.note = f"trailing stop not moved: {e}"[:300]
+                    continue
+                from .trading import _audit
+                _audit(_owner(st), st.account_id, "modify", {"symbol": p.symbol, "stop": p.stop, "new_stop": new},
+                       {"stop_ref": p.stop_ref}, f"autopilot:{p.style}", LIVE[mode])
+            out.append({"mode": mode, "symbol": p.symbol, "stop": p.stop, "new_stop": new})
+            p.stop = new
         s.commit()
     return out
 
@@ -689,13 +744,14 @@ def _exchange_exit(p: AutoPosition, kite, ltp, now, s) -> str | None:
                 return None
             px = ltp or p.stop
             hit_target = p.target and px >= (p.entry + p.target) / 2
-            _close(p, p.target if hit_target else p.stop, "target" if hit_target else "stop", now, s)
+            _close(p, p.target if hit_target else p.stop, "target" if hit_target else _stop_reason(p), now, s)
             return p.exit_reason
         hist = kite.order_history(p.stop_ref)
         last = hist[-1] if hist else {}
         if (last.get("status") or "").upper() == "COMPLETE":
-            _close(p, float(last.get("average_price") or p.stop), "stop", now, s)
-            return "stop"
+            reason = _stop_reason(p)
+            _close(p, float(last.get("average_price") or p.stop), reason, now, s)
+            return reason
     except Exception as e:
         log.warning("stop check %s: %s", p.symbol, e)
     return None

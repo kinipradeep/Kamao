@@ -1,4 +1,6 @@
-{% extends "p_base.html" %}{% block body %}<div class="card"><h2>My order log</h2><table><tr><th>When</th><th>Action</th><th>Order</th><th>Result</th><th>Source</th></tr>
+{% extends "p_base.html" %}{% block body %}
+{% if trails %}<div class="card"><h3>Trailing stops</h3><table><tr><th>Stock</th><th>Side</th><th>Qty</th><th>Entry</th><th>First stop</th><th>Stop now</th><th>Best price</th><th>Status</th></tr>
+{% for w in trails %}<tr><td>{{ w.symbol }}</td><td>{{ 'short' if w.side == 'SELL' else 'long' }} {{ w.product }}</td><td>{{ w.qty }}</td><td>{{ w.entry }}</td><td>{{ w.init_stop }}</td><td class="{{ 'pos' if (w.stop > w.init_stop and w.side != 'SELL') or (w.stop < w.init_stop and w.side == 'SELL') else '' }}">{{ w.stop }}</td><td>{{ w.best }}</td><td>{{ w.status }}{% if w.note %} <span class="muted">{{ w.note }}</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}<div class="card"><h2>My order log</h2><table><tr><th>When</th><th>Action</th><th>Order</th><th>Result</th><th>Source</th></tr>
 {% for a in audit %}<tr><td>{{ a.at.strftime('%d %b %H:%M') }}</td><td>{{ a.action }}</td><td><code>{{ a.request }}</code></td><td><code>{{ a.result }}</code></td><td>{{ a.source or '' }}</td></tr>
 {% else %}<tr><td colspan="5" class="muted">No orders yet.</td></tr>{% endfor %}</table></div>
 <div class="card"><h2>Order updates from Zerodha</h2><p class="muted">Pushed by Zerodha to the postback URL as your orders fill, get cancelled or rejected.</p>

@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, replace
 from sqlalchemy import func, select
 from .kite import settings as ksettings
 from .kite.client import get_client
-from .kite.store import DhanAccount, KiteAccount, OrderAudit, PendingStop, Session
+from .kite.store import DhanAccount, KiteAccount, OrderAudit, PendingStop, Session, TrailWatch
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CONFIRM_TTL_S = 90
@@ -70,6 +70,7 @@ class Ticket:
     stop_loss: float | None = None
     target: float | None = None
     source: str = "manual"
+    trail: bool = False          # trail the stop-loss once it's placed (only ever tightened)
 
 
 def market_open(now: dt.datetime | None = None) -> bool:
@@ -291,12 +292,13 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
         state, filled = ("OPEN", 0) if pend["variety"] == "amo" else _await_fill(kite, order_id)
         if state == "COMPLETE":
             result["stop"] = _protect(user_id, acct_id, kite, replace(t, qty=filled or t.qty), broker)
+            _watch(user_id, acct_id, broker, replace(t, qty=filled or t.qty), result["stop"])
         elif state in ("REJECTED", "CANCELLED"):
             result["stop"] = {"error": f"The order was {state.lower()}, so no stop-loss was placed"}
         else:
             with Session() as s:
                 s.add(PendingStop(user_id=user_id, account_id=acct_id, broker=broker, order_id=str(order_id),
-                                  ticket=asdict(t)))
+                                  ticket=asdict(t), trail=t.trail))
                 s.commit()
             result["stop"] = {"pending": True}
     if t.source.startswith("idea:") and broker == "zerodha":
@@ -353,10 +355,77 @@ def attach_pending_stops(now: dt.datetime | None = None, clients: dict | None = 
             state, filled = _order_state(k, row.order_id)
             if state == "COMPLETE":
                 res = _protect(row.user_id, row.account_id, k, replace(t, qty=filled or t.qty), row.broker)
+                _watch(row.user_id, row.account_id, row.broker, replace(t, qty=filled or t.qty), res)
                 row.status, row.note = ("placed", str(res)[:200]) if not res.get("error") else ("waiting", res["error"][:200])
                 out.append({"order_id": row.order_id, **res})
             elif state in ("REJECTED", "CANCELLED"):
                 row.status, row.note = "dropped", f"order {state.lower()}"
+        s.commit()
+    return out
+
+
+def _watch(user_id, acct_id, broker, t: Ticket, stop_res: dict | None) -> None:
+    """Start trailing a manual trade's stop, if the person ticked it and the stop is in place."""
+    ref = (stop_res or {}).get("gtt") or (stop_res or {}).get("sl_order")
+    if not t.trail or not ref or not t.stop_loss or not t.price:
+        return
+    with Session() as s:
+        s.add(TrailWatch(user_id=user_id, account_id=acct_id, broker=broker, symbol=t.symbol, product=t.product,
+                         side=t.side, qty=t.qty, entry=float(t.price), init_stop=t.stop_loss, stop=t.stop_loss,
+                         target=t.target, best=float(t.price), stop_ref=str(ref),
+                         opened_on=dt.datetime.now(IST).date()))
+        s.commit()
+
+
+def trail_manual(now: dt.datetime | None = None, clients: dict | None = None) -> list[dict]:
+    """Every minute: tighten the stops of manual trades that asked for trailing, at the broker first."""
+    from . import trail
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
+    out = []
+    try:
+        data = get_client()                            # VWAP and 15-minute bars come from the market-data login
+    except Exception:
+        data = None
+    with Session() as s:
+        for w in s.scalars(select(TrailWatch).where(TrailWatch.status == "active")).all():
+            if w.product == "MIS" and (now.date() > w.opened_on or now.time() >= dt.time(15, 20)):
+                w.status, w.note = "done", "day over"
+                continue
+            try:
+                k = (clients or {}).get((w.broker, w.account_id)) or client(w.broker, w.account_id, allow_orders=True)
+            except Exception as e:
+                w.note = str(e)[:200]
+                continue
+            try:                                       # did the stop already fire, or did you cancel it?
+                if w.product == "MIS":
+                    state, _ = _order_state(k, w.stop_ref)
+                    gone = state in ("COMPLETE", "CANCELLED", "REJECTED")
+                else:
+                    gone = (k.get_gtt(_gtt_id(w.stop_ref, w.broker)).get("status") or "").lower() != "active"
+            except Exception:
+                gone = False
+            if gone:
+                w.status, w.note = "done", "stop filled or removed"
+                continue
+            try:
+                ltp = float(live_quote(k, f"NSE:{w.symbol}")["last_price"])
+            except TradeRefused:
+                continue
+            w.best = min(w.best, ltp) if w.side == "SELL" else max(w.best, ltp)
+            new = trail.level(w.side, w.entry, w.init_stop, w.best, w.stop, w.product,
+                              **trail.context(data if w.product == "MIS" else None, w.symbol, w.product, now))
+            if not trail.worth_moving(w.side, w.stop, new, ltp):
+                continue
+            new = round(new, 2)
+            try:
+                trail.move_at_broker(k, w.product, w.stop_ref, w.side, w.qty, w.symbol, new, ltp, w.target, w.broker)
+            except Exception as e:
+                w.note = f"stop not moved: {e}"[:200]
+                continue
+            _audit(w.user_id, w.account_id, "modify", {"symbol": w.symbol, "stop": w.stop, "new_stop": new},
+                   {"stop_ref": w.stop_ref}, "trail", w.broker)
+            out.append({"symbol": w.symbol, "stop": w.stop, "new_stop": new})
+            w.stop = new
         s.commit()
     return out
 

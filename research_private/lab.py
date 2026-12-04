@@ -22,6 +22,8 @@ Strategies
                      short at the bar's close, stop range high (max 1.5% above), target 2R below, bought back at
                      15:15 (MIS charges, slippage on both legs). Tested on every day, not only weak ones, so it
                      has to work without the live market filter's help.
+Every strategy except BTST and momentum is also run with trailing stops (trail.py, name + "_trail"): no fixed
+target, the stop tightens from +1R. Real money trails only where that version passed and beat the fixed exits.
   intraday_late_<slot>        later-in-the-day setups, per slot (midday 11:00-13:00, afternoon 13:00-14:30), on
   intraday_late_short_<slot>  15-minute candles: a bar closing at a new high (low) of the day, >= 1% up (down) on
                               the day, above (below) VWAP on above-average volume; stop at VWAP (max 1.5%), 2R,
@@ -34,7 +36,7 @@ import math
 from typing import Callable
 import numpy as np
 import pandas as pd
-from . import costs
+from . import costs, trail as trailing
 
 log = logging.getLogger("lab")
 POSITION_VALUE = 10_000.0
@@ -89,7 +91,7 @@ def frame(px: pd.DataFrame, bench: pd.DataFrame | None = None) -> pd.DataFrame:
 # ------------------------------------------------------------------ trade simulation
 def simulate(d: pd.DataFrame, signal: pd.Series, *, entry: str, stop_fn: Callable, target_r: float | None,
              hold: int, exit_signal: pd.Series | None = None, product: str = "CNC", next_open_exit: bool = False,
-             symbol: str = "") -> list[dict]:
+             symbol: str = "", trail: bool = False) -> list[dict]:
     """Walk one stock's signals forward. entry: 'next_open' | 'close'. One position at a time."""
     trades, i, n = [], 0, len(d)
     idx = np.flatnonzero(signal.fillna(False).to_numpy())
@@ -105,10 +107,15 @@ def simulate(d: pd.DataFrame, signal: pd.Series, *, entry: str, stop_fn: Callabl
         if not (0 < stop < e_px):
             continue
         risk = e_px - stop
-        target = e_px + target_r * risk if target_r else None
+        init_stop, best = stop, e_px
+        target = e_px + target_r * risk if target_r and not trail else None   # trailing: no cap, let it run
         first = e_i if entry == "next_open" else e_i + 1          # bars the trade can exit on
         out_px, reason, j = None, "time", None
         for j in range(first, min(first + hold, n)):
+            if trail and j > first:                              # only what was known at yesterday's close
+                best = max(best, float(d.high.iat[j - 1]))
+                stop = trailing.level("BUY", e_px, init_stop, best, stop, "CNC", low10=float(d.low10.iat[j - 1]),
+                                      atr=float(d.atr.iat[j - 1]) if pd.notna(d.atr.iat[j - 1]) else None)
             lo, hi = float(d.low.iat[j]), float(d.high.iat[j])
             if next_open_exit:                                   # BTST: sell at the next open unless gapped below stop
                 o = float(d.open.iat[j])
@@ -181,14 +188,14 @@ DAILY = {
 }
 
 
-def run_daily(name: str, frames: dict[str, pd.DataFrame], signal_override=None) -> tuple[bool, dict]:
+def run_daily(name: str, frames: dict[str, pd.DataFrame], signal_override=None, trail: bool = False) -> tuple[bool, dict]:
     spec = DAILY.get(name, DAILY["swing_breakout"])
     trades = []
     for sym, d in frames.items():
         sig = (signal_override or spec["signal"])(d)
         trades += simulate(d, sig, entry=spec["entry"], stop_fn=spec["stop"], target_r=spec["target_r"],
                            hold=spec["hold"], exit_signal=spec["exit"](d) if "exit" in spec else None,
-                           next_open_exit=spec.get("next_open_exit", False), symbol=sym)
+                           next_open_exit=spec.get("next_open_exit", False), symbol=sym, trail=trail)
     dates = sorted({x for d in frames.values() for x in d.date})
     if not dates:
         return False, {"note": "no data"}
@@ -253,10 +260,25 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
     return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()), "symbols": len(frames)}
 
 
-def run_orb(intraday: dict[str, pd.DataFrame], side: str = "BUY") -> tuple[bool, dict]:
+def _vwap(g: pd.DataFrame) -> pd.Series:
+    tp = (g.high + g.low + g.close) / 3
+    return (tp * g.volume).cumsum() / g.volume.cumsum().replace(0, np.nan)
+
+
+def _trail_step(trail, side, g, m, k, e, init_stop, stop, best, vw):
+    """Trailing in the intraday lab: from the bar after entry, using only the previous bar (and VWAP so far)."""
+    if not trail or m <= k + 1:
+        return stop, best
+    hi, lo = float(g.high.iat[m - 1]), float(g.low.iat[m - 1])
+    best = min(best, lo) if side == "SELL" else max(best, hi)
+    v = float(vw.iat[m - 1]) if pd.notna(vw.iat[m - 1]) else None
+    return trailing.level(side, e, init_stop, best, stop, "MIS", bar_low=lo, bar_high=hi, vwap=v), best
+
+
+def run_orb(intraday: dict[str, pd.DataFrame], side: str = "BUY", trail: bool = False) -> tuple[bool, dict]:
     """Opening-range breakout (BUY) or breakdown (SELL, intraday short) on 15-minute candles (MIS charges)."""
     if side == "SELL":
-        return _run_orb_short(intraday)
+        return _run_orb_short(intraday, trail)
     trades = []
     for sym, df in intraday.items():
         d = df.sort_values("date").copy()
@@ -279,11 +301,13 @@ def run_orb(intraday: dict[str, pd.DataFrame], side: str = "BUY") -> tuple[bool,
                         break
                     tgt = e + 2 * (e - stop)
                     out, why = None, "time"
+                    init_stop, best, vw = stop, e, _vwap(g)
                     for m in range(k + 1, len(g)):
+                        stop, best = _trail_step(trail, "BUY", g, m, k, e, init_stop, stop, best, vw)
                         if g.low.iat[m] <= stop:
-                            out, why = stop, "stop"
+                            out, why = stop, "stop" if stop == init_stop else "trail"
                             break
-                        if g.high.iat[m] >= tgt:
+                        if not trail and g.high.iat[m] >= tgt:
                             out, why = tgt, "target"
                             break
                         if g.date.iat[m].time() >= dt.time(15, 15):
@@ -292,7 +316,7 @@ def run_orb(intraday: dict[str, pd.DataFrame], side: str = "BUY") -> tuple[bool,
                     out = out if out is not None else float(g.close.iat[-1])
                     trades.append({"symbol": sym, "date": pd.Timestamp(day), "entry": e, "exit": out, "reason": why,
                                    "net": costs.net_return(e, out, product="MIS", value=POSITION_VALUE),
-                                   "r": (out - e) / (e - stop)})
+                                   "r": (out - e) / (e - init_stop)})
                     break
     if not trades:
         return False, {"note": "no 15-minute candles yet (the lab downloads them when you're logged in to Zerodha)"}
@@ -302,7 +326,7 @@ def run_orb(intraday: dict[str, pd.DataFrame], side: str = "BUY") -> tuple[bool,
     return ok, m
 
 
-def _run_orb_short(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
+def _run_orb_short(intraday: dict[str, pd.DataFrame], trail: bool = False) -> tuple[bool, dict]:
     trades = []
     for sym, df in intraday.items():
         d = df.sort_values("date").copy()
@@ -324,11 +348,13 @@ def _run_orb_short(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
                         break
                     tgt = e - 2 * (stop - e)
                     out, why = None, "time"
+                    init_stop, best, vw = stop, e, _vwap(g)
                     for m in range(k + 1, len(g)):
+                        stop, best = _trail_step(trail, "SELL", g, m, k, e, init_stop, stop, best, vw)
                         if g.high.iat[m] >= stop:              # stop first if both fall in one bar
-                            out, why = max(stop, float(g.open.iat[m])), "stop"
+                            out, why = max(stop, float(g.open.iat[m])), "stop" if stop == init_stop else "trail"
                             break
-                        if g.low.iat[m] <= tgt:
+                        if not trail and g.low.iat[m] <= tgt:
                             out, why = tgt, "target"
                             break
                         if g.date.iat[m].time() >= dt.time(15, 15):
@@ -337,7 +363,7 @@ def _run_orb_short(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
                     out = out if out is not None else float(g.close.iat[-1])
                     trades.append({"symbol": sym, "date": pd.Timestamp(day), "entry": e, "exit": out, "reason": why,
                                    "net": costs.net_return(e, out, product="MIS", value=POSITION_VALUE, side="SELL"),
-                                   "r": (e - out) / (stop - e)})
+                                   "r": (e - out) / (init_stop - e)})
                     break
     if not trades:
         return False, {"note": "no 15-minute candles yet (the lab downloads them when you're logged in to Zerodha)"}
@@ -350,7 +376,7 @@ def _run_orb_short(intraday: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
 LATE_SLOTS = {"midday": (dt.time(11, 0), dt.time(13, 0)), "afternoon": (dt.time(13, 0), dt.time(14, 30))}
 
 
-def run_late(intraday: dict[str, pd.DataFrame], slot: str, side: str = "BUY") -> tuple[bool, dict]:
+def run_late(intraday: dict[str, pd.DataFrame], slot: str, side: str = "BUY", trail: bool = False) -> tuple[bool, dict]:
     """New high (BUY) / low (SELL) of the day inside one time slot, with trend, VWAP and volume filters."""
     start, end = LATE_SLOTS[slot]
     short = side == "SELL"
@@ -389,12 +415,14 @@ def run_late(intraday: dict[str, pd.DataFrame], slot: str, side: str = "BUY") ->
                 risk = abs(stop - c)
                 tgt = c - 2 * risk if short else c + 2 * risk
                 out, why = None, "time"
+                init_stop, best = stop, c
                 for m in range(k + 1, len(g)):
+                    stop, best = _trail_step(trail, side, g, m, k, c, init_stop, stop, best, vwap)
                     hi, lo = float(g.high.iat[m]), float(g.low.iat[m])
                     if (hi >= stop) if short else (lo <= stop):
-                        out, why = stop, "stop"
+                        out, why = stop, "stop" if stop == init_stop else "trail"
                         break
-                    if (lo <= tgt) if short else (hi >= tgt):
+                    if not trail and ((lo <= tgt) if short else (hi >= tgt)):
                         out, why = tgt, "target"
                         break
                     if g.date.iat[m].time() >= dt.time(15, 15):
@@ -462,23 +490,29 @@ def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, in
     for name in DAILY:
         ok, m = run_daily(name, frames)
         results[name] = {"passed": ok, "metrics": m}
+        if name in TRAIL_DAILY:
+            ok, m = run_daily(name, frames, trail=True)
+            results[name + TRAIL] = {"passed": ok, "metrics": m}
     ok, m = run_momentum(frames, bench)
     results["momentum_6m"] = {"passed": ok, "metrics": m}
     if intraday is None:
         liquid = sorted(frames, key=lambda s: -float(frames[s].value_cr.iat[-1] if len(frames[s]) else 0))[:40]
         intraday = intraday_candles(liquid, kite)
-    ok, m = run_orb(intraday)
-    results["intraday_orb"] = {"passed": ok, "metrics": m}
-    ok, m = run_orb(intraday, side="SELL")
-    results["intraday_orb_short"] = {"passed": ok, "metrics": m}
-    for sl in LATE_SLOTS:
-        for short in (False, True):
-            ok, m = run_late(intraday, sl, "SELL" if short else "BUY")
-            results[late_name(sl, short)] = {"passed": ok, "metrics": m}
+    for tr in (False, True):                           # each intraday test with fixed exits, then trailing
+        sfx = TRAIL if tr else ""
+        ok, m = run_orb(intraday, trail=tr)
+        results["intraday_orb" + sfx] = {"passed": ok, "metrics": m}
+        ok, m = run_orb(intraday, side="SELL", trail=tr)
+        results["intraday_orb_short" + sfx] = {"passed": ok, "metrics": m}
+        for sl in LATE_SLOTS:
+            for short in (False, True):
+                ok, m = run_late(intraday, sl, "SELL" if short else "BUY", trail=tr)
+                results[late_name(sl, short) + sfx] = {"passed": ok, "metrics": m}
     init_db()
     with Session() as s:
         for name, r in results.items():
-            s.add(LabResult(strategy=name, style=STYLE[name], passed=r["passed"], metrics=_jsonable(r["metrics"])))
+            s.add(LabResult(strategy=name, style=STYLE[name.removesuffix(TRAIL)], passed=r["passed"],
+                            metrics=_jsonable(r["metrics"])))
         s.commit()
     return results
 
@@ -508,3 +542,26 @@ def latest() -> dict[str, "object"]:
 
 def passed_strategies() -> set[str]:
     return {k for k, r in latest().items() if r.passed}
+
+
+TRAIL = "_trail"
+TRAIL_DAILY = ("swing_breakout", "swing_pullback")      # BTST sells next morning and momentum rotates: no trailing
+
+
+def _oos(r) -> float | None:
+    try:
+        return float(((r.metrics or {}).get("out_of_sample") or {}).get("avg_net_pct"))
+    except (TypeError, ValueError):
+        return None
+
+
+def trailing_wins(strategies) -> bool:
+    """Real money trails only where the lab's trailing version passed AND beat the fixed exits out of sample."""
+    got = latest()
+    for name in strategies:
+        t, f = got.get(name + TRAIL), got.get(name)
+        if t is None or not t.passed or _oos(t) is None:
+            continue
+        if f is None or _oos(f) is None or _oos(t) > _oos(f):
+            return True
+    return False

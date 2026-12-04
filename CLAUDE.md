@@ -60,7 +60,10 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   Rolling day-trade scan (owner decision, Dec 2026): every 10 min to 14:30, merges new picks into today's lists, tags
   each with its slot (open/midday/afternoon; setups learn per slot); live on a later slot only after its own
   `intraday_late_*` lab pass; later picks expire 30 min after the pick; same-day picks are scored only on bars after
-  the pick time. Delivery SELLs of shares not held are refused. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore
+  the pick time.
+  Trailing stops (`trail.py`, owner decision Dec 2026): a stop may only ever tighten; a style trails (paper and live) only
+  if its lab `*_trail` test passed and beat fixed exits out of sample; the broker's stop is modified in place (never
+  cancel-and-replace), audited, and left as it was if the broker refuses. Manual trades trail only when ticked. Delivery SELLs of shares not held are refused. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore
   at EV >= 0. Training features must be point-in-time (no later results, no Chartink hits after the decision time).
 - Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
