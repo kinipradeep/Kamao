@@ -568,6 +568,9 @@ def trade_preview(request: Request, token: str = Form(""), symbol: str = Form(..
         pv = trading.preview(u.id, t, broker="dhan" if broker == "dhan" else "zerodha")
     except (trading.TradeRefused, ValueError) as e:
         return render(request, "p_msg.html", u, msg=f"Order not previewed: {e}")
+    except Exception as e:                            # a broker error must never become a blank 500 page
+        logging.exception("trade preview failed")
+        return render(request, "p_msg.html", u, msg=f"Order not previewed: {type(e).__name__}: {str(e)[:200]}")
     return render(request, "p_preview.html", u, pv=pv)
 
 
@@ -579,6 +582,10 @@ def trade_confirm(request: Request, token: str = Form(""), confirm_token: str = 
         res = trading.confirm(u.id, confirm_token)
     except trading.TradeRefused as e:
         return render(request, "p_msg.html", u, msg=str(e))
+    except Exception as e:
+        logging.exception("trade confirm failed")
+        return render(request, "p_msg.html", u, msg=f"Order not sent: {type(e).__name__}: {str(e)[:200]}. "
+                                                    "Check Orders and your Zerodha app before trying again.")
     stop = res.get("stop") or {}
     msg = f"Order sent to {trading.BROKERS[res.get('broker', 'zerodha')]}: {res['order_id']}."
     if stop.get("error"):

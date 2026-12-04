@@ -120,6 +120,28 @@ def sell_context(t: Ticket, kite) -> tuple[bool, int | None]:
     return False, held
 
 
+def live_quote(kite, key: str) -> dict:
+    """Today's quote. Market data needs a paid Kite Connect app: if the account's own app can't give prices
+    (free Personal plan: PermissionException), the kamao.env data app is used instead."""
+    errors = []
+    try:
+        q = kite.quote([key]).get(key, {})
+        if q:
+            return q
+    except Exception as e:
+        errors.append(f"{type(e).__name__}: {e}")
+    try:
+        data = get_client()                            # the data app (kamao.env) or the admin's own login
+        if data is not kite:
+            q = data.quote([key]).get(key, {})
+            if q:
+                return q
+    except Exception as e:
+        errors.append(f"{type(e).__name__}: {e}")
+    raise TradeRefused(f"No live price for {key} from Zerodha ({'; '.join(errors)[:200] or 'empty reply'}). "
+                       "Prices need a paid Kite Connect app logged in today: Home → Log in for market data")
+
+
 def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now: dt.datetime | None = None,
                   short: bool = False, held: int | None = None) -> list[str]:
     p = []
@@ -198,12 +220,17 @@ def preview(user_id: int, t: Ticket, kite=None, now: dt.datetime | None = None, 
                            f"({'DHAN' if broker == 'dhan' else 'KITE'}_ALLOW_ORDERS=0)")
     if not acct.trading_enabled:
         raise TradeRefused("Trading isn't enabled for this account yet (admin setting)")
-    kite = kite or client(broker, acct.id)
+    try:
+        kite = kite or client(broker, acct.id)
+    except Exception as e:                            # not logged in to the broker today
+        raise TradeRefused(f"{e}") from e
     key = f"{t.exchange}:{t.symbol}"
-    quote = kite.quote([key]).get(key, {})
-    if not quote:
-        raise TradeRefused(f"No quote for {key}")
-    equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
+    quote = live_quote(kite, key)
+    try:
+        equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
+    except Exception as e:
+        raise TradeRefused(f"{BROKERS[broker]} didn't return your funds ({type(e).__name__}: {str(e)[:150]}); "
+                           "log in again from Home") from e
     short, held = sell_context(t, kite)
     problems = risk_problems(t, acct, quote, equity, now, short, held)
     margin = None
@@ -364,7 +391,7 @@ def _protect(user_id, acct_id, kite, t: Ticket, broker: str = "zerodha"):
                    broker)
             return {"sl_order": oid}
         if t.product == "CNC":
-            ltp = t.price or kite.ltp([f"{t.exchange}:{t.symbol}"])[f"{t.exchange}:{t.symbol}"]["last_price"]
+            ltp = t.price or live_quote(kite, f"{t.exchange}:{t.symbol}")["last_price"]
             legs = [{"transaction_type": "SELL", "quantity": t.qty, "order_type": "LIMIT", "product": "CNC",
                      "price": round(t.stop_loss * 0.995, 1)}]
             triggers = [t.stop_loss]
@@ -401,9 +428,7 @@ def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime
     if not market_open(now):
         raise TradeRefused("Autopilot only trades during market hours")
     key = f"{t.exchange}:{t.symbol}"
-    quote = kite.quote([key]).get(key, {})
-    if not quote:
-        raise TradeRefused(f"No quote for {key}")
+    quote = live_quote(kite, key)
     equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
     short, held = sell_context(t, kite)
     problems = risk_problems(t, acct, quote, equity, now, short, held)
