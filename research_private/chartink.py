@@ -8,6 +8,8 @@ Each scan becomes a list for the day (screen "CK <scan name>"). The first word o
 routes it:
   DT ...    day trade: its stocks join the live intraday scan, which re-runs within a few minutes
   BTST ...  buy today, sell tomorrow: joins the live BTST scan (re-run from 14:30)
+  DS ...    day-trade SHORT: joins the short list of the live intraday scan (re-run within a few minutes),
+            under the short list's own rules (weak market only, liquid F&O stocks, not near the upper circuit)
   SW ... / anything else   swing: joins the next pre-market / after-close scan
 Kamao still checks every stock itself (plan, risk, AI review); a Chartink hit is one more setup, and each
 scan learns its own weight from how its picks turn out. No Chartink login is stored here.
@@ -20,7 +22,7 @@ from .kite.store import BrowserCapture, Session, init_db
 
 SYMBOL = re.compile(r"[A-Z0-9&\-]{1,32}")
 MAX_HITS = 500
-MODES = {"DT": "intraday", "BTST": "btst", "SW": "swing"}
+MODES = {"DT": "intraday", "BTST": "btst", "SW": "swing", "DS": "ishort"}
 
 
 def mode_for(scan: str) -> str:

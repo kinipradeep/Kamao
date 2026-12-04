@@ -258,7 +258,11 @@ def fno_symbols(kite=None) -> set[str]:
 
 
 def build_shorts(feats: list[dict], rs: pd.Series, sents: dict, events: dict, gov: dict, weights: dict,
-                 sizing: tuple, fno: set[str] | None = None, top_n: int = SHORT_TOP_N) -> list[dict]:
+                 sizing: tuple, fno: set[str] | None = None, top_n: int = SHORT_TOP_N,
+                 chartink: dict[str, list[str]] | None = None) -> list[dict]:
+    """chartink: {symbol: [scan names]} from today's "DS ..." alerts; each scan counts as a short setup (the
+    weak-market, liquidity, circuit and results rules still apply)."""
+    from .chartink import setup_key
     from .trading import size_position
     equity, risk_pct, max_value, _held = sizing
     out = []
@@ -271,6 +275,8 @@ def build_shorts(feats: list[dict], rs: pd.Series, sents: dict, events: dict, go
         if x.get("upper_circuit") and x["ltp"] >= float(x["upper_circuit"]) * 0.97:
             continue
         hits = _hits(x, SHORTS)
+        for scan in (chartink or {}).get(sym, []):
+            hits.append((setup_key(scan), f"Chartink alert: {scan}"))
         if not hits:
             continue
         keys = [k for k, _ in hits]
@@ -359,8 +365,8 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
         return []
     rs = pd.Series({x["symbol"]: x["ret_3m"] for x in feats}).rank(pct=True)
     if shorts is not None:
-        shorts["recs"] = build_shorts(feats, rs, sents, events, gov, weights, sizing, shorts.get("fno")) \
-            if shorts.get("weak") else []
+        shorts["recs"] = build_shorts(feats, rs, sents, events, gov, weights, sizing, shorts.get("fno"),
+                                      chartink=shorts.get("chartink")) if shorts.get("weak") else []
     equity, risk_pct, max_value, held = sizing
     out = []
     for x in feats:
@@ -399,8 +405,9 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
     try:
         from .chartink import flagged
         ck = flagged(mode, day=t.date())
+        ck_short = flagged("ishort", day=t.date()) if mode == "intraday" else {}
     except Exception:
-        ck = {}
+        ck, ck_short = {}, {}
     if quotes is None:
         if t.weekday() >= 5 or not (OPEN <= t.time() <= CLOSE):
             raise MarketClosed("the market isn't open right now")
@@ -410,9 +417,9 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
         universe = scanner.saved_universe()
         if not universe:
             universe = scanner.build_universe(kite)
-        if not universe and not ck:
+        if not universe and not ck and not ck_short:
             raise NoQuotes("No liquid stocks passed the filters (price and traded value) - nothing to scan today")
-        extra = [s for s in ck if s not in set(universe)]
+        extra = [s for s in {**ck, **ck_short} if s not in set(universe)]
         if extra:
             _top_up_history(kite, extra[:MAX_CHARTINK_EXTRA])
         quotes = live_quotes(kite, universe + extra[:MAX_CHARTINK_EXTRA])
@@ -430,7 +437,7 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
     sh = None
     if mode == "intraday":
         weak, why = market_weak(kite, today=t.date()) if weak_market is None else (weak_market, "given")
-        sh = {"weak": weak, "why": why, "fno": fno_symbols(kite)}
+        sh = {"weak": weak, "why": why, "fno": fno_symbols(kite), "chartink": ck_short}
     recs = build(quotes, daily, mode, now, recommend.sentiment_map(), recommend.upcoming_events(days=1 if mode == "intraday" else 2),
                  recommend.governance_flags(), bot.arm_weights(), sizing, chartink=ck, shorts=sh)
     shorts = (sh or {}).get("recs", [])
@@ -442,6 +449,7 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
            "chartink": sorted(ck)}
     if sh is not None:
         out["shorts"] = [r["symbol"] for r in shorts]
+        out["chartink_shorts"] = sorted(ck_short)
         out["shorts_note"] = sh["why"]
     return out
 
