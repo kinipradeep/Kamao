@@ -80,7 +80,8 @@ def get_client(account_id: int | None = None, allow_orders: bool = False) -> Saf
     """Authenticated client from today's stored session for that account.
     Orders need BOTH the global switch (KITE_ALLOW_ORDERS=1) and allow_orders=True from the caller,
     which the trading module passes only after its risk checks and the person's confirmation."""
-    from .auth import client_for, current_token
+    from .auth import client_for, current_token, data_account
+    account_id = data_account(account_id)              # no account named: the default app, else the admin's own login
     token = current_token(account_id)
     if not token:
         raise NotLoggedIn("No valid Kite session today — open the private app and log in to Zerodha")

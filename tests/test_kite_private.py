@@ -146,3 +146,52 @@ def test_public_site_never_touches_kite_or_private_code():
     compose = (ROOT / "docker-compose.yml").read_text()
     web = compose.split("  web:")[1].split("\n  worker:")[0]
     assert "PRIVATE_DATABASE_URL" not in web and "KITE_" not in web
+
+
+def test_data_jobs_use_the_admins_own_login_when_no_default_app_session():
+    """Scans / recommendations call get_client() with no account; after the admin logs in through their linked
+    Zerodha account, that session must be found (it used to raise NotLoggedIn)."""
+    import datetime as dt
+    from research_private.kite import auth
+    from research_private.kite.crypto import encrypt
+    from research_private.kite.store import KiteAccount, KiteSession, PrivateUser, Session, init_db
+    init_db()
+    now = dt.datetime.now(dt.timezone.utc)
+    with Session() as s:
+        s.query(KiteSession).delete()
+        admin = s.query(PrivateUser).filter_by(role="admin").order_by(PrivateUser.id).first()
+        made = admin is None
+        if made:
+            admin = PrivateUser(username="data_admin", password_hash="x", role="admin", relation="self")
+            s.add(admin)
+            s.flush()
+        acct = s.query(KiteAccount).filter_by(owner_id=admin.id).one_or_none()
+        made_acct = acct is None
+        if made_acct:
+            acct = KiteAccount(owner_id=admin.id, label="admin", api_key="k", api_secret_enc=encrypt("s"))
+            s.add(acct)
+            s.flush()
+        aid = acct.id
+        s.commit()
+    assert auth.data_account(None) is None and auth.current_token() is None          # nobody logged in
+    with Session() as s:
+        s.add(KiteSession(account_id=aid, user_id="AB1234", token_encrypted=encrypt("tok-admin"),
+                          login_time=now, expires_at=now + dt.timedelta(hours=5)))
+        s.commit()
+    assert auth.data_account(None) == aid and auth.current_token() == "tok-admin" and auth.status()["logged_in"]
+    assert auth.data_account(7777) == 7777                                             # a named account stays as is
+    with Session() as s:                                                               # default app wins when logged in
+        s.add(KiteSession(account_id=None, user_id="DEF1", token_encrypted=encrypt("tok-default"),
+                          login_time=now, expires_at=now + dt.timedelta(hours=5)))
+        s.commit()
+    assert auth.data_account(None) is None and auth.current_token() == "tok-default"
+    auth.logout(None, client=type("K", (), {"set_access_token": lambda self, t: None,
+                                            "invalidate_access_token": lambda self, t: None})())
+    with Session() as s:                                                               # logout(None) leaves the admin's login
+        assert s.query(KiteSession).filter_by(account_id=aid).count() == 1
+        s.query(KiteSession).delete()
+        if made_acct:
+            s.query(KiteAccount).filter_by(id=aid).delete()
+        if made:
+            s.query(PrivateUser).filter_by(username="data_admin").delete()
+        s.commit()
