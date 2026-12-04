@@ -311,7 +311,7 @@ def main(argv=None):
         if not a.status:
             print(autopilot.cycle())
         sm = autopilot.summary()
-        for mode in ("paper", "live"):
+        for mode in ("paper", "live") + (("dhan",) if "dhan" in sm else ()):
             m = sm[mode]
             print(f"{mode}: {m['trades']} closed trades, P&L Rs {m['pnl']:,.0f} (today {m['today']:,.0f}), "
                   f"{len(m['open'])} open, capital Rs {m['capital']:,.0f}")

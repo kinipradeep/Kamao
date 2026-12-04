@@ -776,3 +776,49 @@ def test_autopilot_and_screener_pages(people, fake, monkeypatch):
         s.query(AutoPosition).delete()
         s.commit()
     autopilot.update(live_on=False, styles=list(autopilot.STYLE_CAP))
+
+
+def test_dhan_link_login_guard_and_pages(people, fake, monkeypatch):
+    from research_private import dhan
+    from research_private.kite import server
+    from research_private.kite.store import DhanAccount
+    server._tries.clear()
+    admin, _ = _admin_client(server.app)
+    page = admin.get("/admin").text
+    assert "Link a Dhan account" in page and "/dhan/callback" in page
+    tok = _tok(admin, "/admin")
+    me_id = next(x.id for x in accounts.users() if x.role == "admin")
+    r = admin.post("/admin/dhan", data={"token": tok, "owner_id": me_id, "label": "My Dhan", "client_id": "abc",
+                                        "api_key": "k", "api_secret": "s"})
+    assert "client ID is a number" in r.text
+    admin.post("/admin/dhan", data={"token": tok, "owner_id": me_id, "label": "My Dhan", "client_id": "1100001234",
+                                    "api_key": "k", "api_secret": "s"})
+    with Session() as s:
+        a = s.query(DhanAccount).filter_by(owner_id=me_id).one()
+        assert a.api_secret_enc != "s" and not a.trading_enabled
+        aid = a.id
+    home = admin.get("/").text
+    assert "Log in to Dhan" in home
+    # the callback only completes a login this same person started here
+    assert "wasn't started here" in html.unescape(admin.get("/dhan/callback?tokenId=t1").text)
+    monkeypatch.setattr(dhan, "login_url", lambda account_id, session=None: "https://auth.dhan.co/login/consentApp-login?consentAppId=c1")
+    r = admin.get("/dhan/login", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("https://auth.dhan.co/")
+    got = {}
+    monkeypatch.setattr(dhan, "complete_login", lambda account_id, token_id: got.update(a=account_id, t=token_id) or
+                        {"client_id": "1100001234", "expires_at": dt.datetime(2026, 12, 8, 9, 0, tzinfo=dt.timezone.utc)})
+    assert "Dhan connected (1100001234)" in admin.get("/dhan/callback?tokenId=t1").text and got == {"a": aid, "t": "t1"}
+    assert "wasn't started here" in html.unescape(admin.get("/dhan/callback?tokenId=t1").text)    # single use
+    trade = admin.get("/trade?broker=dhan&symbol=INFY").text
+    assert 'name="broker" value="dhan"' in trade and "Zerodha's quotes" in html.unescape(trade)
+    # limits form per broker; emergency stop covers Dhan too
+    admin.post(f"/admin/accounts/{aid}", data={"token": _tok(admin, "/admin"), "broker": "dhan", "trading_enabled": "yes",
+                                               "max_order_value": "50000", "max_orders_per_day": "10",
+                                               "max_position_pct": "10", "risk_per_trade_pct": "1"})
+    with Session() as s:
+        assert s.get(DhanAccount, aid).trading_enabled
+    accounts.emergency_stop(None, "test")
+    with Session() as s:
+        assert not s.get(DhanAccount, aid).trading_enabled
+        s.query(DhanAccount).filter_by(id=aid).delete()
+        s.commit()

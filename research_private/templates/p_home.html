@@ -7,7 +7,17 @@
 {% if acct %}<p class="muted">Trading: {{ 'on' if (acct.trading_enabled and allow_orders) else 'off' }} · Max order ₹{{ '{:,.0f}'.format(acct.max_order_value) }} · {{ acct.max_orders_per_day }} orders/day · Risk per trade {{ acct.risk_per_trade_pct }}%</p>{% endif %}</div>
 {% if summary %}<div class="card"><div class="row"><div>Invested<div class="big">₹{{ '{:,.0f}'.format(summary.invested) }}</div></div><div>Value<div class="big">₹{{ '{:,.0f}'.format(summary.value) }}</div></div>
 <div>P&amp;L<div class="big {{ 'pos' if summary.pnl >= 0 else 'neg' }}">₹{{ '{:,.0f}'.format(summary.pnl) }} ({{ '%.2f'|format(summary.pnl_pct) }}%)</div></div></div></div>{% endif %}
-<div class="card"><h3>Holdings</h3><table><tr><th>Stock</th><th>Qty</th><th>Avg</th><th>LTP</th><th>Value</th><th>P&amp;L %</th><th>Weight</th><th></th></tr>
+{% if dacct %}<div class="card"><h3>Dhan · {{ dacct.label }}</h3>
+{% if dst.logged_in %}<p class="ok">Dhan connected until {{ dst.expires_at }}. Trading: {{ 'on' if (dacct.trading_enabled and dhan_orders) else 'off' }}{% if not dhan_orders %} (server switch DHAN_ALLOW_ORDERS=0){% endif %}.</p>
+<a class="btn ghost" href="/trade?broker=dhan">Place a Dhan order</a>
+<form method="post" action="/dhan/logout" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Disconnect Dhan</button></form>
+{% if derr %}<p class="err">Couldn't read Dhan holdings: {{ derr }}</p>{% endif %}
+<table><tr><th>Stock</th><th>Qty</th><th>Avg</th><th>LTP</th><th>Value</th><th>P&amp;L %</th><th></th></tr>
+{% for h in dhold %}{% set pnl = ((h.last_price / h.average_price - 1) * 100) if h.average_price else 0 %}<tr><td>{{ h.tradingsymbol }}</td><td>{{ h.quantity }}</td><td>{{ '%.2f'|format(h.average_price) }}</td><td>{{ '%.2f'|format(h.last_price) }}</td>
+<td>{{ '{:,.0f}'.format(h.quantity * h.last_price) }}</td><td class="{{ 'pos' if pnl >= 0 else 'neg' }}">{{ '%.2f'|format(pnl) }}%</td>
+<td><a href="/trade?broker=dhan&symbol={{ h.tradingsymbol|urlencode }}&side=SELL">Sell</a></td></tr>{% else %}<tr><td colspan="7" class="muted">No Dhan holdings.</td></tr>{% endfor %}</table>
+{% else %}<p>Dhan isn't connected (sessions last 24 hours).</p><a class="btn" href="/dhan/login">Log in to Dhan</a>{% endif %}</div>{% endif %}
+<div class="card"><h3>Zerodha holdings</h3><table><tr><th>Stock</th><th>Qty</th><th>Avg</th><th>LTP</th><th>Value</th><th>P&amp;L %</th><th>Weight</th><th></th></tr>
 {% for h in holdings %}<tr><td>{{ h.tradingsymbol }}</td><td>{{ h.qty|int }}</td><td>{{ '%.2f'|format(h.average_price) }}</td><td>{{ '%.2f'|format(h.last_price) }}</td>
 <td>{{ '{:,.0f}'.format(h.value) }}</td><td class="{{ 'pos' if h.pnl_pct >= 0 else 'neg' }}">{{ '%.2f'|format(h.pnl_pct) }}%</td><td>{{ '%.1f'|format(h.weight_pct) }}%</td>
 <td><a href="/trade?symbol={{ h.tradingsymbol|urlencode }}&side=SELL">Sell</a></td></tr>{% else %}<tr><td colspan="8" class="muted">No holdings snapshot yet — connect Zerodha and refresh.</td></tr>{% endfor %}</table></div>{% endblock %}

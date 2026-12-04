@@ -224,6 +224,40 @@ def link_kite_account(owner_id: int, label: str, api_key: str, api_secret: str, 
         return a
 
 
+def link_dhan_account(owner_id: int, label: str, client_id: str, api_key: str, api_secret: str,
+                      family_confirmed: bool, acting_admin_id: int):
+    """Admin links a person's Dhan account (API key mode). Same family rule as Zerodha: every account sends
+    orders from this VM's static IP, and Dhan maps family accounts to one IP only after verification."""
+    from .kite.store import DhanAccount
+    with Session() as s:
+        admin = s.get(PrivateUser, acting_admin_id)
+        owner = s.get(PrivateUser, owner_id)
+        if not admin or admin.role != "admin":
+            raise NotAllowed("Only the admin can link accounts")
+        if not owner or owner.role not in ("admin", "subadmin"):
+            raise NotAllowed("No such person")
+        if owner.role == "subadmin" and not family_confirmed:
+            raise NotAllowed("Confirm this person is immediate family before sharing the static IP")
+        if s.scalar(select(DhanAccount.id).where(DhanAccount.owner_id == owner_id)):
+            raise NotAllowed("This person already has a linked Dhan account")
+        if not client_id.strip().isdigit():
+            raise NotAllowed("The Dhan client ID is a number (Dhan Web -> Profile)")
+        a = DhanAccount(owner_id=owner_id, label=label, client_id=client_id.strip(), api_key=api_key.strip(),
+                        api_secret_enc=encrypt(api_secret.strip()),
+                        family_declared_at=dt.datetime.now(dt.timezone.utc) if owner.role == "subadmin" else None)
+        s.add(a)
+        s.flush()
+        audit(s, admin, "link_dhan", owner_id, f"label={label!r} family_declared={owner.role == 'subadmin'}")
+        s.commit()
+        return a
+
+
+def dhan_account_of(user_id: int):
+    from .kite.store import DhanAccount
+    with Session() as s:
+        return s.scalar(select(DhanAccount).where(DhanAccount.owner_id == user_id))
+
+
 def account_of(user_id: int) -> KiteAccount | None:
     with Session() as s:
         return s.scalar(select(KiteAccount).where(KiteAccount.owner_id == user_id))
@@ -279,15 +313,17 @@ def set_active(target_id: int, active: bool, actor: PrivateUser | None = None) -
         u.active = active
         u.session_epoch = (u.session_epoch or 0) + 1
         if not active:
-            a = s.scalar(select(KiteAccount).where(KiteAccount.owner_id == u.id))
-            if a:
-                a.trading_enabled = False
+            from .kite.store import DhanAccount
+            for M in (KiteAccount, DhanAccount):
+                a = s.scalar(select(M).where(M.owner_id == u.id))
+                if a:
+                    a.trading_enabled = False
         audit(s, actor, "reactivate" if active else "deactivate", u.id, u.username)
         s.commit()
 
 
 def emergency_stop(actor: PrivateUser | None = None, reason: str = "") -> int:
-    """Switch trading off on every linked Zerodha account at once. Protective exits (GTT stop/target on
+    """Switch trading off on every linked Zerodha and Dhan account at once. Protective exits (GTT stop/target on
     positions already bought) are left in place. Turning trading back on is a normal admin decision."""
     with Session() as s:
         if actor is not None:
@@ -295,8 +331,10 @@ def emergency_stop(actor: PrivateUser | None = None, reason: str = "") -> int:
             if not a or not usable(a) or a.role not in ("admin", "breakglass"):
                 raise NotAllowed("Not allowed")
         n = 0
-        for acct in s.scalars(select(KiteAccount).where(KiteAccount.trading_enabled)):
-            acct.trading_enabled, n = False, n + 1
+        from .kite.store import DhanAccount
+        for M in (KiteAccount, DhanAccount):
+            for acct in s.scalars(select(M).where(M.trading_enabled)):
+                acct.trading_enabled, n = False, n + 1
         audit(s, actor, "emergency_stop", None, f"{n} accounts switched off. {reason}".strip())
         s.commit()
     return n

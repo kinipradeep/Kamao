@@ -1,7 +1,7 @@
 """Weekly clean-up of the private database (Sunday 03:40 IST, or `python -m research_private.kite purge`).
 
 Deleted (defaults; override with RETAIN_<NAME>_DAYS in kamao.env):
-  expired Zerodha sessions (their encrypted tokens are useless)    after 1 day
+  expired Zerodha / Dhan sessions (encrypted tokens now useless)   after 1 day
   latest-tick cache                                                 after 7 days
   intraday candles (minute ... 60minute)                            after 90 days
   daily candles                                                     after 1100 days (~3 years; the models use 2)
@@ -25,7 +25,7 @@ import os
 import time
 from sqlalchemy import and_, delete, func, or_, select, text
 from .kite import settings
-from .kite.store import (BrowserCapture, Candle, DecisionLog, LabResult, Instrument, KiteSession, LatestTick, Lesson, OrderUpdate, PredictionLog,
+from .kite.store import (BrowserCapture, Candle, DecisionLog, DhanSession, LabResult, Instrument, KiteSession, LatestTick, Lesson, OrderUpdate, PredictionLog,
                          Recommendation, SentimentScore, Session, Snapshot, TradeIdea, engine, init_db)
 
 log = logging.getLogger("housekeeping")
@@ -61,6 +61,7 @@ def run(dry_run: bool = False, now: dt.datetime | None = None) -> dict:
             out[label] = n
 
         purge("expired_sessions", KiteSession, KiteSession.expires_at < _ago("SESSIONS", now))
+        purge("expired_dhan_sessions", DhanSession, DhanSession.expires_at < _ago("SESSIONS", now))
         purge("tick_cache", LatestTick, LatestTick.at < _ago("TICKS", now))
         purge("intraday_candles", Candle, Candle.interval != "day",
               Candle.ts < _ago("INTRADAY_CANDLES", now).replace(tzinfo=None))

@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 from .. import accounts, browser_capture, trading
 from . import auth, postback, settings, sync
-from .store import KiteAccount, OrderAudit, OrderUpdate, PrivateUser, Session, init_db
+from .store import DhanAccount, KiteAccount, OrderAudit, OrderUpdate, PrivateUser, Session, init_db
 
 _TESTING = os.getenv("KAMAO_TESTING") == "1"
 SECRET = settings.PRIVATE_SECRET_KEY or (secrets.token_urlsafe(32) if _TESTING else "")
@@ -324,8 +324,64 @@ def home(request: Request, u: PrivateUser = Depends(me)):
     if not hold.empty:
         inv, val = float(hold.invested.sum()), float(hold.value.sum())
         summary = {"invested": inv, "value": val, "pnl": val - inv, "pnl_pct": (val / inv - 1) * 100 if inv else 0}
+    from .. import dhan
+    dacct = accounts.dhan_account_of(u.id)
+    dst = dhan.status(dacct.id) if dacct else None
+    dhold, derr = [], None
+    if dst and dst["logged_in"]:
+        try:
+            dhold = dhan.get_client(dacct.id).holdings()
+        except Exception as e:                         # Dhan down / session revoked: the page still loads
+            derr = str(e)[:200]
     return render(request, "p_home.html", u, st=st, acct=acct, holdings=hold.to_dict("records"), summary=summary,
-                  research=can_see_research(u), allow_orders=settings.KITE_ALLOW_ORDERS)
+                  research=can_see_research(u), allow_orders=settings.KITE_ALLOW_ORDERS, dacct=dacct, dst=dst,
+                  dhold=dhold, derr=derr, dhan_orders=dhan.ALLOW_ORDERS)
+
+
+# ------------------------------------------------------------------ Dhan login (API-key consent; per person)
+_DHAN_PENDING: dict[int, float] = {}                   # user id -> when they started a Dhan login
+
+
+@app.get("/dhan/login")
+def dhan_login(request: Request, u: PrivateUser = Depends(me)):
+    from .. import dhan
+    a = accounts.dhan_account_of(u.id)
+    if not a:
+        return render(request, "p_msg.html", u, msg="No Dhan account is linked to you yet.")
+    try:
+        url = dhan.login_url(a.id)
+    except Exception as e:
+        return render(request, "p_msg.html", u, msg=f"Couldn't start the Dhan login: {e}")
+    _DHAN_PENDING[u.id] = time.time()
+    return RedirectResponse(url, 303)
+
+
+@app.get("/dhan/callback", response_class=HTMLResponse)
+def dhan_callback(request: Request, tokenId: str = "", u: PrivateUser = Depends(me)):
+    """Dhan sends no state parameter back, so the login must have been started by this same signed-in person
+    in the last 10 minutes; the tokenId only works with this account's API key and secret."""
+    from .. import dhan
+    started = _DHAN_PENDING.pop(u.id, None)
+    if not started or time.time() - started > STATE_TTL_S or not tokenId:
+        return render(request, "p_msg.html", u, msg="That Dhan login wasn't started here, or it expired. "
+                                                     "Start again from the home page.")
+    a = accounts.dhan_account_of(u.id)
+    try:
+        info = dhan.complete_login(a.id, tokenId)
+    except (PermissionError, dhan.DhanError) as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return render(request, "p_msg.html", u, msg=f"Dhan connected ({info['client_id']}) until "
+                                                f"{info['expires_at'].astimezone(dhan.IST):%d %b %H:%M} IST.")
+
+
+@app.post("/dhan/logout")
+def dhan_logout(request: Request, token: str = Form(""), u: PrivateUser = Depends(me)):
+    check_csrf(request, token)
+    from .. import dhan
+    a = accounts.dhan_account_of(u.id)
+    if a:
+        dhan.logout(a.id)
+    return RedirectResponse("/", 303)
 
 
 # ------------------------------------------------------------------ Zerodha login (per person)
@@ -461,31 +517,35 @@ def _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, so
 
 @app.get("/trade", response_class=HTMLResponse)
 def trade_form(request: Request, symbol: str = "", side: str = "BUY", stop: str = "", target: str = "",
-               price: str = "", source: str = "manual", product: str = "CNC", u: PrivateUser = Depends(me)):
-    acct = accounts.account_of(u.id)
+               price: str = "", source: str = "manual", product: str = "CNC", broker: str = "zerodha",
+               u: PrivateUser = Depends(me)):
+    from .. import dhan
+    dacct = accounts.dhan_account_of(u.id)
+    broker = "dhan" if broker == "dhan" and dacct else "zerodha"
+    acct = dacct if broker == "dhan" else accounts.account_of(u.id)
     suggestion = None
     if symbol and stop and price and acct:
         try:
-            from .client import get_client
-            equity = float(get_client(acct.id).margins().get("equity", {}).get("net", 0) or 0)
+            equity = float(trading.client(broker, acct.id).margins().get("equity", {}).get("net", 0) or 0)
             suggestion = trading.size_position(equity, acct.risk_per_trade_pct, float(price), float(stop),
                                                acct.max_order_value)
         except Exception:
             suggestion = None
     return render(request, "p_trade.html", u, acct=acct, symbol=symbol, side=side, stop=stop, target=target,
-                  price=price, source=source, suggestion=suggestion, allow_orders=settings.KITE_ALLOW_ORDERS,
-                  product=product if product in ("CNC", "MIS") else "CNC")
+                  price=price, source=source, suggestion=suggestion,
+                  allow_orders=trading.orders_allowed(broker), broker=broker, has_dhan=bool(dacct),
+                  has_zerodha=bool(accounts.account_of(u.id)), product=product if product in ("CNC", "MIS") else "CNC")
 
 
 @app.post("/trade/preview", response_class=HTMLResponse)
 def trade_preview(request: Request, token: str = Form(""), symbol: str = Form(...), side: str = Form("BUY"),
                   qty: str = Form("0"), order_type: str = Form("LIMIT"), price: str = Form(""),
                   product: str = Form("CNC"), stop_loss: str = Form(""), target: str = Form(""),
-                  source: str = Form("manual"), u: PrivateUser = Depends(me)):
+                  source: str = Form("manual"), broker: str = Form("zerodha"), u: PrivateUser = Depends(me)):
     check_csrf(request, token)
     try:
         t = _ticket(symbol, side, qty, order_type, price, product, stop_loss, target, source)
-        pv = trading.preview(u.id, t)
+        pv = trading.preview(u.id, t, broker="dhan" if broker == "dhan" else "zerodha")
     except (trading.TradeRefused, ValueError) as e:
         return render(request, "p_msg.html", u, msg=f"Order not previewed: {e}")
     return render(request, "p_preview.html", u, pv=pv)
@@ -500,11 +560,12 @@ def trade_confirm(request: Request, token: str = Form(""), confirm_token: str = 
     except trading.TradeRefused as e:
         return render(request, "p_msg.html", u, msg=str(e))
     stop = res.get("stop") or {}
-    msg = f"Order sent to Zerodha: {res['order_id']}."
+    msg = f"Order sent to {trading.BROKERS[res.get('broker', 'zerodha')]}: {res['order_id']}."
     if stop.get("error"):
         msg += " " + stop["error"]
     elif stop:
-        msg += " Stop-loss placed (" + (f"GTT {stop['gtt']}" if stop.get("gtt") else f"SL order {stop.get('sl_order')}") + ")."
+        kind = "Forever order" if res.get("broker") == "dhan" else "GTT"
+        msg += " Stop-loss placed (" + (f"{kind} {stop['gtt']}" if stop.get("gtt") else f"SL order {stop.get('sl_order')}") + ")."
     return render(request, "p_msg.html", u, msg=msg)
 
 
@@ -642,11 +703,11 @@ def _run_lab():
 
 @app.get("/autopilot", response_class=HTMLResponse)
 def autopilot_page(request: Request, u: PrivateUser = Depends(admin_only)):
-    from .. import autopilot
-    from .. import decide
+    from .. import autopilot, decide, dhan
     today = dt.datetime.now(autopilot.IST).date()
     return render(request, "p_autopilot.html", u, a=autopilot.summary(), lab_state=_LAB, research=True,
                   decisions=decide.recent(today), calib=decide.calibration(), dmodels=decide.models(),
+                  dhan_orders=dhan.ALLOW_ORDERS,
                   allow_orders=settings.KITE_ALLOW_ORDERS, styles=list(autopilot.STYLE_CAP), msg=request.query_params.get("msg"))
 
 
@@ -662,33 +723,38 @@ def _num(v, lo, hi, default):
 def autopilot_settings(request: Request, token: str = Form(""), pot: str = Form(""), risk: str = Form(""),
                        max_positions: str = Form(""), daily: str = Form(""), drawdown: str = Form(""),
                        paper_on: str = Form(""), live_on: str = Form(""), understand: str = Form(""),
-                       styles: list[str] = Form(default=[]), u: PrivateUser = Depends(admin_only)):
-    """Limits are bounded here so a typo can't create a dangerous setting."""
+                       styles: list[str] = Form(default=[]), broker: str = Form("zerodha"),
+                       u: PrivateUser = Depends(admin_only)):
+    """Limits are bounded here so a typo can't create a dangerous setting. One form per pot (Zerodha / Dhan)."""
     check_csrf(request, token)
     from .. import autopilot
-    st = autopilot.state()
+    broker = "dhan" if broker == "dhan" else "zerodha"
+    if broker == "dhan" and not autopilot.dhan_pot():
+        return RedirectResponse("/autopilot?msg=Link+a+Dhan+account+first+(Family+%26+limits)", 303)
+    st = autopilot.state(broker)
     want_live = live_on == "yes"
     if want_live and not st.live_on and understand != "yes":
         return RedirectResponse("/autopilot?msg=Tick+the+box+to+confirm+real+money+before+switching+live+on", 303)
-    autopilot.update(pot=_num(pot, 10_000, 10_00_000, st.pot), risk_per_trade_pct=_num(risk, 0.1, 1.0, st.risk_per_trade_pct),
+    autopilot.update(broker, pot=_num(pot, 10_000, 10_00_000, st.pot),
+                     risk_per_trade_pct=_num(risk, 0.1, 1.0, st.risk_per_trade_pct),
                      max_positions=int(_num(max_positions, 1, 10, st.max_positions)),
                      daily_loss_pct=_num(daily, 0.5, 5.0, st.daily_loss_pct),
                      max_drawdown_pct=_num(drawdown, 2.0, 20.0, st.max_drawdown_pct),
-                     paper_on=paper_on == "yes", live_on=want_live and not st.live_killed,
+                     paper_on=paper_on == "yes" and broker == "zerodha", live_on=want_live and not st.live_killed,
                      styles=[x for x in styles if x in autopilot.STYLE_CAP])
     return RedirectResponse("/autopilot?msg=Saved", 303)
 
 
 @app.post("/autopilot/rearm")
 def autopilot_rearm(request: Request, token: str = Form(""), understand: str = Form(""),
-                    u: PrivateUser = Depends(admin_only)):
+                    broker: str = Form("zerodha"), u: PrivateUser = Depends(admin_only)):
     """After a drawdown stop: re-enable live mode (back to the smallest live slice)."""
     check_csrf(request, token)
     if understand != "yes":
         return RedirectResponse("/autopilot?msg=Tick+the+box+to+confirm", 303)
     from .. import autopilot
-    autopilot.update(live_killed=False, live_on=False, halted_until=None, halted_reason=None,
-                     live_fraction=autopilot.LADDER[0])
+    autopilot.update("dhan" if broker == "dhan" else "zerodha", live_killed=False, live_on=False, halted_until=None,
+                     halted_reason=None, live_fraction=autopilot.LADDER[0])
     return RedirectResponse("/autopilot?msg=Re-armed.+Switch+live+on+when+ready+(starts+at+10%25+of+the+pot)", 303)
 
 
@@ -698,18 +764,26 @@ def autopilot_close(request: Request, pid: int, token: str = Form(""), u: Privat
     from .. import autopilot
     from ..trading import TradeRefused, auto_exit
     from .store import AutoPosition
-    st = autopilot.state()
     with Session() as s:
         p = s.get(AutoPosition, pid)
         if not p or p.status not in ("open", "pending"):
             raise HTTPException(404)
+        broker = autopilot.LIVE.get(p.mode, "zerodha")
+        st = autopilot.state(broker)
         from .client import get_client
         try:
-            kite = get_client(st.account_id, allow_orders=True) if p.mode == "live" else get_client()
-            px = kite.ltp([f"NSE:{p.symbol}"])[f"NSE:{p.symbol}"]["last_price"]
+            data = get_client(st.account_id, allow_orders=True) if p.mode == "live" else get_client()
+            px = data.ltp([f"NSE:{p.symbol}"])[f"NSE:{p.symbol}"]["last_price"]
         except Exception:
-            kite, px = None, p.entry
-        if p.mode == "live":
+            data, px = None, p.entry
+        kite = data
+        if p.mode == "dhan":
+            try:
+                from .. import dhan
+                kite = dhan.get_client(st.account_id, allow_orders=True, data=data)
+            except Exception:
+                kite = None
+        if p.mode in autopilot.LIVE:
             if p.status == "pending":
                 try:
                     kite.cancel_order(variety="regular", order_id=p.order_id)
@@ -718,7 +792,8 @@ def autopilot_close(request: Request, pid: int, token: str = Form(""), u: Privat
                 p.status, p.note = "cancelled", "cancelled by you"
             else:
                 try:
-                    auto_exit(st.account_id, autopilot._owner(st), kite, p.symbol, p.qty, p.product, p.stop_ref)
+                    auto_exit(st.account_id, autopilot._owner(st), kite, p.symbol, p.qty, p.product, p.stop_ref,
+                              broker=broker)
                 except (TradeRefused, AttributeError) as e:
                     return render(request, "p_msg.html", u, msg=f"Couldn't close {p.symbol}: {e}")
                 autopilot._close(p, px, "manual", dt.datetime.now(dt.timezone.utc), s)
@@ -863,8 +938,9 @@ def captures(request: Request, u: PrivateUser = Depends(admin_only)):
 def admin_page(request: Request, u: PrivateUser = Depends(admin_only)):
     with Session() as s:
         accts = {a.owner_id: a for a in s.scalars(select(KiteAccount))}
+        daccts = {a.owner_id: a for a in s.scalars(select(DhanAccount))}
     return render(request, "p_admin.html", u, users=[x for x in accounts.users() if x.role != "breakglass"],
-                  accts=accts, audit=accounts.recent_audit(30), bg_used=accounts.breakglass_events_since(7),
+                  accts=accts, daccts=daccts, audit=accounts.recent_audit(30), bg_used=accounts.breakglass_events_since(7),
                   base_url=settings.PRIVATE_PUBLIC_URL or f"http://127.0.0.1:{settings.PRIVATE_PORT}")
 
 
@@ -892,14 +968,26 @@ def link_account(request: Request, token: str = Form(""), owner_id: int = Form(.
     return RedirectResponse("/admin", 303)
 
 
+@app.post("/admin/dhan")
+def link_dhan(request: Request, token: str = Form(""), owner_id: int = Form(...), label: str = Form(...),
+              client_id: str = Form(...), api_key: str = Form(...), api_secret: str = Form(...),
+              family_confirmed: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    try:
+        accounts.link_dhan_account(owner_id, label, client_id, api_key, api_secret, family_confirmed == "yes", u.id)
+    except accounts.NotAllowed as e:
+        return render(request, "p_msg.html", u, msg=str(e))
+    return RedirectResponse("/admin", 303)
+
+
 @app.post("/admin/accounts/{acct_id}")
 def update_limits(request: Request, acct_id: int, token: str = Form(""), trading_enabled: str = Form(""),
                   max_order_value: float = Form(...), max_orders_per_day: int = Form(...),
                   max_position_pct: float = Form(...), risk_per_trade_pct: float = Form(...),
-                  allow_intraday: str = Form(""), u: PrivateUser = Depends(admin_only)):
+                  allow_intraday: str = Form(""), broker: str = Form("zerodha"), u: PrivateUser = Depends(admin_only)):
     check_csrf(request, token)
     with Session() as s:
-        a = s.get(KiteAccount, acct_id)
+        a = s.get(DhanAccount if broker == "dhan" else KiteAccount, acct_id)
         if not a:
             raise HTTPException(404)
         a.trading_enabled = trading_enabled == "yes"

@@ -26,7 +26,7 @@ FERNET = {"MFA_KEY", "KITE_TOKEN_KEY"}
 DEFAULTS = {
     "SITE_NAME": "Kamao", "CONTACT_EMAIL": "", "DOMAIN": "", "KAMAO_ADMIN_USER": "admin",
     "KAMAO_ADMIN_EMAIL": "", "KAMAO_BACKUP_AGE_RECIPIENT": "",
-    "KITE_API_KEY": "", "KITE_API_SECRET": "", "KITE_ALLOW_ORDERS": "0", "KITE_WATCHLIST": "", "BENCHMARK": "NIFTY 50",
+    "KITE_API_KEY": "", "KITE_API_SECRET": "", "KITE_ALLOW_ORDERS": "0", "DHAN_ALLOW_ORDERS": "0", "KITE_WATCHLIST": "", "BENCHMARK": "NIFTY 50",
     "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": "claude-haiku-5-5", "DIGEST_MODEL": "claude-haiku-5-5",
     "GEMINI_API_KEY": "", "GEMINI_MODEL": "", "OPENAI_API_KEY": "", "OPENAI_MODEL": "",
     "SENTIMENT_PROVIDER": "anthropic", "OVERLAY_PROVIDERS": "anthropic,gemini,openai",
@@ -40,7 +40,7 @@ DEFAULTS = {
 NOT_FROM_EXISTING = {"PRIVATE_ALLOWED_NETS", "PRIVATE_DOMAIN"}   # PRIVATE_DOMAIN follows DOMAIN unless set
 PUBLIC = ["COMPOSE_PROJECT_NAME", "ENV", "DOMAIN", "PRIVATE_DOMAIN", "SITE_NAME", "CONTACT_EMAIL", "POSTGRES_PASSWORD", "SECRET_KEY",
           "MFA_KEY", "COOKIE_SECURE", "ANTHROPIC_API_KEY", "DIGEST_MODEL", "SHOW_PRICES", "SHOW_RESEARCH_VERDICTS"]
-PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDERS", "KITE_WATCHLIST", "BENCHMARK",
+PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDERS", "DHAN_ALLOW_ORDERS", "KITE_WATCHLIST", "BENCHMARK",
            "PRIVATE_SECRET_KEY", "PRIVATE_HOST", "PRIVATE_ALLOWED_NETS", "SHARE_RESEARCH_WITH_FAMILY",
            "DATABASE_URL", "READONLY_DB_PASSWORD", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "GEMINI_API_KEY",
            "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "SENTIMENT_PROVIDER", "OVERLAY_PROVIDERS",
@@ -79,8 +79,9 @@ def validate(v: dict) -> list[str]:
               "INTRADAY_TOP_N", "INTRADAY_MIN_SCORE"):
         if not re.fullmatch(r"\d+(\.\d+)?", v[k]):
             errs.append(f"{k} must be a number")
-    if v["KITE_ALLOW_ORDERS"] not in ("0", "1"):
-        errs.append("KITE_ALLOW_ORDERS must be 0 or 1")
+    for k in ("KITE_ALLOW_ORDERS", "DHAN_ALLOW_ORDERS"):
+        if v[k] not in ("0", "1"):
+            errs.append(f"{k} must be 0 or 1")
     if v["CONTACT_EMAIL"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["CONTACT_EMAIL"]):
         errs.append("CONTACT_EMAIL doesn't look like an email address")
     if v["KAMAO_ADMIN_EMAIL"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["KAMAO_ADMIN_EMAIL"]):
