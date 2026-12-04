@@ -216,3 +216,21 @@ def test_server_commands_are_executable_in_git():
         assert modes[f] == "100755", f
     sh = (ROOT / "deploy/install.sh").read_text()
     assert sh.index('chmod 755 "$KAMAO_DIR/deploy/update.sh"') < sh.index("/usr/local/bin/kamao-update")
+
+
+def test_order_switch_typos_in_kamao_env_are_caught_not_silently_ignored(repo):
+    example = (ROOT / "deploy/kamao.env.example").read_text()
+    cfg = repo / "kamao.env"
+    # added near the top while the template's KITE_ALLOW_ORDERS=0 is still further down: used to end up 0
+    cfg.write_text("KITE_ALLOW_ORDERS=1\n" + example)
+    with pytest.raises(SystemExit, match="KITE_ALLOW_ORDERS is set twice"):
+        render_env.render(repo, cfg, "203.0.113.10", {})
+    cfg.write_text(example.replace("KITE_ALLOW_ORDERS=0\nKITE_WATCHLIST=\n",
+                                   "KITE_ALLOW_ORDERS=1 KITE_WATCHLIST=1\n"))
+    with pytest.raises(SystemExit, match="own line"):
+        render_env.render(repo, cfg, "203.0.113.10", {})
+    cfg.write_text(example.replace("KITE_ALLOW_ORDERS=0", "KITE_ALLOW_ORDERS=1   # real orders on"))
+    out = render_env.render(repo, cfg, "203.0.113.10", {})
+    assert parse(repo / ".env.private")["KITE_ALLOW_ORDERS"] == "1" and out["orders"] == {"zerodha": True, "dhan": False}
+    cfg.write_text(example.replace("KITE_ALLOW_ORDERS=0", "KITE_ALLOW_ORDERS=1") + "KITE_ALLOW_ORDERS=1\n")
+    render_env.render(repo, cfg, "203.0.113.10", {})                  # the same value twice is harmless

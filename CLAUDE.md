@@ -36,7 +36,8 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
 - Private app users: one admin + sub-admins who must be IMMEDIATE FAMILY (spouse, dependent child, dependent
   parent) because all accounts share the VM's static IP. Never relax `accounts.FAMILY_RELATIONS`. TOTP is mandatory.
   Each person trades only their own account (`trading.py`): preview -> one-tap confirm, never auto-execute
-  unless the owner explicitly asks. Keep orders well under 10/second.
+  unless the owner explicitly asks. Keep orders well under 10/second. A manual order's stop-loss goes to the broker only
+  after the entry fills (`pending_stops`, checked right after confirm and every minute); never before the fill.
 - Bot (`bot.py`) only PROPOSES ideas; the person picks symbol and quantity and confirms. Automatic selling happens
   only through the GTT target/stop attached to a confirmed buy. Learning (arm weights, threshold, lessons) must
   never change risk limits, position sizes or the confirm step. Skipped ideas are scored too.

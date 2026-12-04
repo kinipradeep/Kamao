@@ -335,6 +335,7 @@ def home(request: Request, u: PrivateUser = Depends(me)):
             derr = str(e)[:200]
     return render(request, "p_home.html", u, st=st, acct=acct, holdings=hold.to_dict("records"), summary=summary,
                   research=can_see_research(u), allow_orders=settings.KITE_ALLOW_ORDERS, dacct=dacct, dst=dst,
+                  why_off=trading.blockers(acct, "zerodha") if acct else [],
                   dhold=dhold, derr=derr, dhan_orders=dhan.ALLOW_ORDERS)
 
 
@@ -527,11 +528,18 @@ def trade_form(request: Request, symbol: str = "", side: str = "BUY", stop: str 
     if symbol and stop and price and acct:
         try:
             equity = float(trading.client(broker, acct.id).margins().get("equity", {}).get("net", 0) or 0)
-            suggestion = trading.size_position(equity, acct.risk_per_trade_pct, float(price), float(stop),
-                                               acct.max_order_value)
+            cap = acct.max_order_value
+            if side.upper() == "SELL" and product.upper() == "MIS":       # a short: its own, usually smaller, limit
+                cap = min(cap, acct.max_short_value)
+            suggestion = trading.size_position(equity, acct.risk_per_trade_pct, float(price), float(stop), cap)
         except Exception:
             suggestion = None
-    return render(request, "p_trade.html", u, acct=acct, symbol=symbol, side=side, stop=stop, target=target,
+    try:
+        logged = (dhan.status(acct.id)["logged_in"] if broker == "dhan" else auth.status(acct.id)["logged_in"]) if acct else None
+    except Exception:
+        logged = None
+    why_off = trading.blockers(acct, broker, logged)
+    return render(request, "p_trade.html", u, acct=acct, symbol=symbol, side=side, stop=stop, target=target, why_off=why_off,
                   price=price, source=source, suggestion=suggestion,
                   allow_orders=trading.orders_allowed(broker), broker=broker, has_dhan=bool(dacct),
                   has_zerodha=bool(accounts.account_of(u.id)), product=product if product in ("CNC", "MIS") else "CNC")
@@ -563,6 +571,9 @@ def trade_confirm(request: Request, token: str = Form(""), confirm_token: str = 
     msg = f"Order sent to {trading.BROKERS[res.get('broker', 'zerodha')]}: {res['order_id']}."
     if stop.get("error"):
         msg += " " + stop["error"]
+    elif stop.get("pending"):
+        msg += (" The stop-loss will be placed as soon as the order fills (checked every minute in market hours;"
+                " see Orders).")
     elif stop:
         kind = "Forever order" if res.get("broker") == "dhan" else "GTT"
         msg += " Stop-loss placed (" + (f"{kind} {stop['gtt']}" if stop.get("gtt") else f"SL order {stop.get('sl_order')}") + ")."

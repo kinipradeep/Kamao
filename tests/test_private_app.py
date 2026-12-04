@@ -35,6 +35,7 @@ class FakeKite:
     def order_margins(self, params): return [{"total": params[0]["quantity"] * (params[0]["price"] or 100.0)}]
     def holdings(self): return []
     def positions(self): return {"net": [], "day": []}
+    def order_history(self, oid): return [{"status": "COMPLETE", "filled_quantity": None}]
     def place_order(self, **k):
         self.orders.append(k)
         return f"ORD{len(self.orders)}"
@@ -871,3 +872,58 @@ def test_menu_groups_pages_by_role(people, fake):
                  "/autopilot", "/learning", "/admin", "/password"):
         assert f'href="{href}"' in home
     assert home.count("<details") == 4 and 'action="/logout"' in home
+
+
+def test_ticket_says_why_it_is_preview_only_and_stops_wait_for_the_fill(people, fake, monkeypatch):
+    from research_private.kite import server
+    from research_private.kite.store import PendingStop
+    server._tries.clear()
+    admin, _ = _admin_client(server.app)
+    a1 = people["a1"]
+    login_kite(a1.id, fake)
+    monkeypatch.setattr(ksettings, "KITE_ALLOW_ORDERS", False)
+    with Session() as s:
+        s.get(KiteAccount, a1.id).trading_enabled = False
+        s.commit()
+    page = admin.get("/trade?symbol=TCS").text
+    assert "Preview only right now" in page and "KITE_ALLOW_ORDERS=1" in page and "Trading enabled" in page
+    assert "Trading is off because" in admin.get("/").text
+    monkeypatch.setattr(ksettings, "KITE_ALLOW_ORDERS", True)
+    enable(a1.id, allow_intraday=True, max_order_value=1e6, max_position_pct=100.0)
+    page = admin.get("/trade?symbol=TCS").text
+    assert "Preview only right now" not in page and "Confirm" in page
+    # intraday only in market hours (the stop can't be placed on an after-market order)
+    night = dt.datetime(2026, 12, 2, 21, 0, tzinfo=IST)
+    t = trading.Ticket(symbol="TCS", side="BUY", qty=1, price=100.0, product="MIS", stop_loss=99.0)
+    assert any("market hours" in p for p in trading.preview(people["admin"].id, t, now=night)["problems"])
+    # an unfilled entry: the stop waits, then goes in once filled; a rejected entry gets none
+    states = {"ORD1": "OPEN"}
+    monkeypatch.setattr(fake, "order_history", lambda oid: [{"status": states.get(oid, "OPEN"), "filled_quantity": 1}],
+                        raising=False)
+    n0 = len(fake.orders)
+    pv = trading.preview(people["admin"].id, t, now=MARKET)
+    res = trading.confirm(people["admin"].id, pv["confirm_token"])
+    assert res["stop"] == {"pending": True} and len(fake.orders) == n0 + 1          # entry only, no SL yet
+    oid = res["order_id"]
+    with Session() as s:
+        s.query(PendingStop).filter_by(order_id=oid).update({"created_at": MARKET})
+        s.commit()
+    clients = {("zerodha", a1.id): fake}
+    trading.attach_pending_stops(now=MARKET + dt.timedelta(minutes=1), clients=clients)
+    assert len(fake.orders) == n0 + 1
+    states[oid] = "COMPLETE"
+    trading.attach_pending_stops(now=MARKET + dt.timedelta(minutes=2), clients=clients)
+    assert fake.orders[-1]["order_type"] == "SL" and fake.orders[-1]["transaction_type"] == "SELL"
+    with Session() as s:
+        assert s.query(PendingStop).filter_by(order_id=oid).one().status == "placed"
+    pv = trading.preview(people["admin"].id, t, now=MARKET)
+    res = trading.confirm(people["admin"].id, pv["confirm_token"])
+    states[res["order_id"]] = "REJECTED"
+    with Session() as s:
+        s.query(PendingStop).filter_by(order_id=res["order_id"]).update({"created_at": MARKET})
+        s.commit()
+    n1 = len(fake.orders)
+    trading.attach_pending_stops(now=MARKET + dt.timedelta(minutes=3), clients=clients)
+    with Session() as s:
+        assert s.query(PendingStop).filter_by(order_id=res["order_id"]).one().status == "dropped"
+    assert len(fake.orders) == n1

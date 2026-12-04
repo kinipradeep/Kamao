@@ -18,11 +18,11 @@ import datetime as dt
 import math
 import secrets
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from sqlalchemy import func, select
 from .kite import settings as ksettings
 from .kite.client import get_client
-from .kite.store import DhanAccount, KiteAccount, OrderAudit, Session
+from .kite.store import DhanAccount, KiteAccount, OrderAudit, PendingStop, Session
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CONFIRM_TTL_S = 90
@@ -139,6 +139,8 @@ def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now:
         p.append("Intraday (MIS) is switched off for this account")
     if t.product == "MIS" and not t.stop_loss and (t.side == "BUY" or short):
         p.append("Intraday orders need a stop-loss")
+    if t.product == "MIS" and not market_open(now):
+        p.append("Intraday (MIS) orders only during market hours (09:15–15:30 IST)")
     value = (px or 0) * t.qty
     if value > acct.max_order_value:
         p.append(f"Order value ₹{value:,.0f} is above this account's limit ₹{acct.max_order_value:,.0f}")
@@ -258,7 +260,18 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
     _audit(user_id, acct_id, "place", params, {"order_id": order_id}, t.source, broker)
     result = {"order_id": order_id, "stop": None, "broker": broker}
     if t.stop_loss and (t.side == "BUY" or pend.get("short")):
-        result["stop"] = _protect(user_id, acct_id, kite, t, broker)
+        # the stop goes in only once the entry has filled: before that it could sell shares you don't hold
+        state, filled = ("OPEN", 0) if pend["variety"] == "amo" else _await_fill(kite, order_id)
+        if state == "COMPLETE":
+            result["stop"] = _protect(user_id, acct_id, kite, replace(t, qty=filled or t.qty), broker)
+        elif state in ("REJECTED", "CANCELLED"):
+            result["stop"] = {"error": f"The order was {state.lower()}, so no stop-loss was placed"}
+        else:
+            with Session() as s:
+                s.add(PendingStop(user_id=user_id, account_id=acct_id, broker=broker, order_id=str(order_id),
+                                  ticket=asdict(t)))
+                s.commit()
+            result["stop"] = {"pending": True}
     if t.source.startswith("idea:") and broker == "zerodha":
         from . import bot
         try:
@@ -267,6 +280,73 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
         except ValueError:
             pass
     return result
+
+
+FILL_WAIT_S = 6.0
+
+
+def _order_state(kite, order_id) -> tuple[str, int]:
+    """(status, filled quantity) from the broker's order history; ("UNKNOWN", 0) if it can't be read."""
+    try:
+        hist = kite.order_history(order_id)
+    except Exception:
+        return "UNKNOWN", 0
+    last = hist[-1] if hist else {}
+    return (last.get("status") or "UNKNOWN").upper(), int(last.get("filled_quantity") or 0)
+
+
+def _await_fill(kite, order_id, wait_s: float = FILL_WAIT_S) -> tuple[str, int]:
+    end = time.monotonic() + wait_s
+    while True:
+        state, filled = _order_state(kite, order_id)
+        if state in ("COMPLETE", "REJECTED", "CANCELLED") or time.monotonic() >= end:
+            return state, filled
+        time.sleep(0.5)
+
+
+def attach_pending_stops(now: dt.datetime | None = None, clients: dict | None = None) -> list[dict]:
+    """Every minute: place the stop for manual orders that have filled since; drop those that were rejected,
+    cancelled, or (intraday) are past 15:20, or (delivery) are older than 3 days."""
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
+    out = []
+    with Session() as s:
+        rows = s.scalars(select(PendingStop).where(PendingStop.status == "waiting")).all()
+        for row in rows:
+            t = Ticket(**row.ticket)
+            age = now - row.created_at.astimezone(IST)
+            if (t.product == "MIS" and (now.date() > row.created_at.astimezone(IST).date() or now.time() >= dt.time(15, 20))) \
+                    or age > dt.timedelta(days=3):
+                row.status, row.note = "dropped", "entry didn't fill in time"
+                continue
+            try:
+                k = (clients or {}).get((row.broker, row.account_id)) or client(row.broker, row.account_id, allow_orders=True)
+            except Exception as e:                     # not logged in: try again next minute
+                row.note = str(e)[:200]
+                continue
+            state, filled = _order_state(k, row.order_id)
+            if state == "COMPLETE":
+                res = _protect(row.user_id, row.account_id, k, replace(t, qty=filled or t.qty), row.broker)
+                row.status, row.note = ("placed", str(res)[:200]) if not res.get("error") else ("waiting", res["error"][:200])
+                out.append({"order_id": row.order_id, **res})
+            elif state in ("REJECTED", "CANCELLED"):
+                row.status, row.note = "dropped", f"order {state.lower()}"
+        s.commit()
+    return out
+
+
+def blockers(acct, broker: str = "zerodha", logged_in: bool | None = None) -> list[str]:
+    """Plain reasons why this account can only preview orders right now (empty = it can trade)."""
+    out = []
+    if acct is None:
+        return [f"No {BROKERS[broker]} account is linked to you"]
+    if not orders_allowed(broker):
+        out.append(f"the server's order switch is off: set {'DHAN' if broker == 'dhan' else 'KITE'}_ALLOW_ORDERS=1 "
+                   "in /opt/kamao/kamao.env (only once in the file), then run sudo kamao-update")
+    if not acct.trading_enabled:
+        out.append("trading isn't enabled for this account: admin → Family & limits → tick Trading enabled → Save")
+    if logged_in is False:
+        out.append(f"not logged in to {BROKERS[broker]} today (Home → log in)")
+    return out
 
 
 def _protect(user_id, acct_id, kite, t: Ticket, broker: str = "zerodha"):
