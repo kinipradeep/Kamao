@@ -181,3 +181,30 @@ def test_no_prices_from_zerodha_gives_a_clear_reason_not_a_crash():
         intraday.live_quotes(NoData(), ["INFY", "TCS"])
     empty = intraday.live_quotes(NoData(), [])
     assert list(empty.columns) == intraday.QUOTE_COLS and empty.empty
+
+
+def test_universe_build_reports_zerodhas_reason_and_keeps_the_old_list(monkeypatch, tmp_path):
+    """The day-trade scan said "No stock universe yet" when the universe build had silently got no prices."""
+    from research_private import scanner
+    monkeypatch.setattr(scanner, "UNIVERSE_FILE", tmp_path / "u.json")
+    (tmp_path / "u.json").write_text('{"date": "2026-12-03", "symbols": ["OLD"]}')
+    monkeypatch.setattr(scanner, "sync_instruments", lambda *a, **k: 0, raising=False)
+    import research_private.kite.sync as ksync
+    monkeypatch.setattr(ksync, "sync_instruments", lambda *a, **k: 0)
+    from research_private.kite.store import Instrument, Session, init_db
+    init_db()
+    with Session() as s:
+        if not s.get(Instrument, 990001):
+            s.add(Instrument(instrument_token=990001, exchange="NSE", tradingsymbol="UNIVTEST", segment="NSE",
+                             instrument_type="EQ", updated_on=dt.date.today()))
+            s.commit()
+
+    class NoData:
+        def quote(self, keys):
+            raise PermissionError("Insufficient permission for that call.")
+    with pytest.raises(scanner.NoQuotes, match="Insufficient permission.*paid Kite Connect plan"):
+        scanner.build_universe(NoData())
+    assert scanner.saved_universe() == ["OLD"]
+    with Session() as s:
+        s.query(Instrument).filter_by(instrument_token=990001).delete()
+        s.commit()

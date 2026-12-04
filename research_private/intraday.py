@@ -35,8 +35,7 @@ class MarketClosed(RuntimeError):
 QUOTE_COLS = ["symbol", "ltp", "open", "high", "low", "prev_close", "volume", "vwap", "upper_circuit", "ts"]
 
 
-class NoQuotes(RuntimeError):
-    pass
+from .scanner import PLAN_HINT, NoQuotes  # noqa: E402  (one error type for "Zerodha gave no prices")
 
 
 def live_quotes(kite, symbols: list[str]) -> pd.DataFrame:
@@ -59,8 +58,7 @@ def live_quotes(kite, symbols: list[str]) -> pd.DataFrame:
     df = df.dropna(subset=["ltp", "open", "high", "low", "prev_close"])
     if df.empty and symbols:
         why = errors[0] if errors else "Zerodha returned no prices"
-        raise NoQuotes(f"No live prices from Zerodha for {len(symbols)} stocks ({why[:200]}). Live quotes need the "
-                       "paid Kite Connect plan on the app you logged in with; the free Personal plan has no market data.")
+        raise NoQuotes(f"No live prices from Zerodha for {len(symbols)} stocks ({why[:200]}). {PLAN_HINT}")
     return df
 
 
@@ -281,8 +279,7 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
         if not universe:
             universe = scanner.build_universe(kite)
         if not universe and not ck:
-            raise NoQuotes("No stock universe yet: run the swing scan once (Recommendations -> Run now) so Kamao "
-                           "can pick the most traded stocks")
+            raise NoQuotes("No liquid stocks passed the filters (price and traded value) - nothing to scan today")
         extra = [s for s in ck if s not in set(universe)]
         if extra:
             _top_up_history(kite, extra[:MAX_CHARTINK_EXTRA])
