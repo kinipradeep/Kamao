@@ -14,6 +14,7 @@
 {% elif scan.summary %}<p class="ok">{{ mode_label }}: scanned {{ scan.summary.scanned }} stocks{% if scan.summary.candidates is defined %}, {{ scan.summary.candidates }} matched{% endif %}.</p>{% endif %}
 {% if me.role == 'admin' %}<form method="post" action="/recommendations/run" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="{{ mode }}"><button class="btn ghost" {{ 'disabled' if scan.running }}>Run the {{ mode_label|lower }} scan now</button></form>{% endif %}</div>
 
+{% if rows %}<p class="muted" id="live-at">Live prices load in a moment (every 30 seconds while this page is open).</p>{% endif %}
 {% for r in rows %}{% set takes = r.llm.values()|selectattr('verdict', 'equalto', 'take')|list %}{% set avoids = r.llm.values()|selectattr('verdict', 'equalto', 'avoid')|list %}
 <div class="card">
 <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline">
@@ -21,8 +22,8 @@
 {% set st = status.get(r.idea_id) %}{% if st %} <span class="{{ 'ok' if st.state == 'target' or (st.state == 'open' and st.ret_pct > 0) else 'err' if st.state == 'stop' or st.ret_pct < 0 else 'warn' }}" style="padding:2px 8px">{% if st.state == 'open' %}since pick {{ '%+.1f'|format(st.ret_pct) }}%{% elif st.state == 'target' %}target hit {{ '%+.1f'|format(st.ret_pct) }}%{% elif st.state == 'stop' %}stopped out {{ '%+.1f'|format(st.ret_pct) }}%{% else %}closed {{ '%+.1f'|format(st.ret_pct) }}%{% endif %}</span>{% endif %}
 {% if takes %} <span class="ok" style="padding:2px 8px">AI: take ×{{ takes|length }}</span>{% endif %}{% if avoids %} <span class="err" style="padding:2px 8px">AI: avoid ×{{ avoids|length }}</span>{% endif %}</div>
 <a class="btn" href="/trade?symbol={{ r.symbol|urlencode }}&side={{ 'SELL' if r.horizon == 'ishort' else 'BUY' }}&price={{ r.entry }}&stop={{ r.stop }}&target={{ r.target }}&product={{ 'MIS' if r.horizon in ('intraday', 'ishort') else 'CNC' }}&source={{ ('idea:' ~ r.idea_id) if r.idea_id else 'reco' }}">Trade this plan</a></div>
-<table style="margin-top:8px"><tr><th>Entry</th><th>Stop</th><th>Target</th><th>Reward:risk</th><th>Hold up to</th><th>Suggested qty</th><th>Forecast</th></tr>
-<tr><td>₹{{ '%.2f'|format(r.entry) }}{% if r.horizon == 'ishort' %} <b>sell first</b>{% endif %}</td><td class="neg">₹{{ '%.2f'|format(r.stop) }} ({{ '%+.1f'|format((r.stop / r.entry - 1) * 100) }}%)</td>
+<table style="margin-top:8px"><tr><th>Entry</th><th>Now</th><th>Stop</th><th>Target</th><th>Reward:risk</th><th>Hold up to</th><th>Suggested qty</th><th>Forecast</th></tr>
+<tr><td>₹{{ '%.2f'|format(r.entry) }}{% if r.horizon == 'ishort' %} <b>sell first</b>{% endif %}</td><td><span data-live="{{ r.symbol }}" data-entry="{{ r.entry }}" data-side="{{ 'SELL' if r.horizon == 'ishort' else 'BUY' }}">—</span></td><td class="neg">₹{{ '%.2f'|format(r.stop) }} ({{ '%+.1f'|format((r.stop / r.entry - 1) * 100) }}%)</td>
 <td class="pos">₹{{ '%.2f'|format(r.target) }} ({{ '%+.1f'|format((r.target / r.entry - 1) * 100) }}%)</td><td>{{ r.rr }}</td><td>{{ 'today, exit by 15:15' if r.hold_days == 0 else 'sell tomorrow' if r.horizon == 'btst' else (r.hold_days ~ ' days') }}</td><td>{{ r.qty or '—' }}</td>
 <td>{% if r.p_up is not none %}P(up) {{ '%.0f'|format(r.p_up * 100) }}%, {{ '%+.1f'|format(r.exp_pct or 0) }}%{% else %}—{% endif %}</td></tr></table>
 <p><b>Why</b></p><ul>{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>

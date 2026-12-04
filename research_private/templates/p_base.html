@@ -36,4 +36,5 @@ label{display:block;margin:8px 0}.row{display:grid;grid-template-columns:repeat(
 <form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form>
 <span class="muted">{{ me.role }}</span></div></details></header>{% endif %}
 <main>{% block body %}{% endblock %}
-<p class="muted">Personal use only. Each person's Zerodha data is their own; nothing here is shared or published. Forecasts are probabilities from models, not advice.</p></main></body></html>
+<p class="muted">Personal use only. Each person's Zerodha data is their own; nothing here is shared or published. Forecasts are probabilities from models, not advice.</p></main>
+{% if me and me.role != 'breakglass' %}<script src="/static/live.js" defer></script>{% endif %}</body></html>
