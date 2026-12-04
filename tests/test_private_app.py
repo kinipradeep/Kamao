@@ -927,3 +927,29 @@ def test_ticket_says_why_it_is_preview_only_and_stops_wait_for_the_fill(people, 
     with Session() as s:
         assert s.query(PendingStop).filter_by(order_id=res["order_id"]).one().status == "dropped"
     assert len(fake.orders) == n1
+
+
+def test_market_data_app_has_its_own_login_when_the_account_uses_another_app(people, fake, monkeypatch):
+    """Orders through the account's own (maybe free) app, prices through the paid app in kamao.env."""
+    from research_private.kite import auth, server
+    from research_private.kite.store import KiteSession
+    server._tries.clear()
+    with Session() as s:
+        s.query(KiteSession).filter(KiteSession.account_id.is_(None)).delete()
+        s.commit()
+    admin, _ = _admin_client(server.app)
+    home = admin.get("/").text
+    assert "Market data login" in home and "…k" in home and "Log in for market data" in home      # env key "k"
+    assert "API key …k1" in home                                                          # the account's own app
+    r = admin.get("/kite/login?app_=data", follow_redirects=False)
+    assert r.status_code in (302, 307) and "kite.zerodha.com/connect/login" in r.headers["location"]
+    state = re.search(r"state%3D([^&]+)", r.headers["location"])[1]
+    assert server._LOGIN_STATES[state][2] is None                                          # stored as the env app
+    auth.complete_login("rtdata", None, client=fake)
+    assert auth.data_app()["logged_in"] and auth.data_account() is None                    # scans now use the env app
+    assert "Market data connected" in admin.get("/").text
+    spouse_c = TestClient(server.app)
+    assert spouse_c.get("/kite/login?app_=data", follow_redirects=False).status_code in (302, 303, 401, 403)
+    with Session() as s:
+        s.query(KiteSession).filter(KiteSession.account_id.is_(None)).delete()
+        s.commit()

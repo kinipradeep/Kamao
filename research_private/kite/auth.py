@@ -100,6 +100,18 @@ def current_token(account_id: int | None = None, now: dt.datetime | None = None)
     return decrypt(row.token_encrypted) if row else None
 
 
+def data_app(now: dt.datetime | None = None) -> dict:
+    """The Kite app in kamao.env (KITE_API_KEY): the one market-data jobs prefer. Needs its own daily login when
+    the admin's linked account uses a different app (e.g. a free Personal app for orders, a paid app for data)."""
+    key = settings.KITE_API_KEY or ""
+    row = _latest_row(None, now)
+    info = {"configured": bool(key), "key_tail": key[-4:] if key else "", "logged_in": row is not None}
+    if row is not None:
+        info.update(user_id=row.user_id, expires_at=row.expires_at.replace(tzinfo=row.expires_at.tzinfo or dt.timezone.utc)
+                    .astimezone(IST).strftime("%d %b %H:%M IST"))
+    return info
+
+
 def status(account_id: int | None = None, now: dt.datetime | None = None) -> dict:
     row = latest_session(account_id, now)
     if not row:
