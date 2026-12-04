@@ -34,6 +34,14 @@ ODD_SERIES = re.compile(r"-(BE|BZ|BL|SM|ST|GB|SG|IV|RR|TB|E\d|N\d|[A-Z]\d)$")
 
 
 # ------------------------------------------------------------------ universe
+class NoQuotes(RuntimeError):
+    """Zerodha gave no prices: shown on the page with Zerodha's own reason."""
+
+
+PLAN_HINT = ("Live quotes and candles need the paid Kite Connect plan on the app you logged in with "
+             "(the free Personal plan has no market data).")
+
+
 def build_universe(kite, size: int = UNIVERSE_SIZE) -> list[str]:
     """Most liquid NSE equities today (by ltp x volume). Needs a Kite session."""
     from sqlalchemy import select
@@ -48,7 +56,10 @@ def build_universe(kite, size: int = UNIVERSE_SIZE) -> list[str]:
         syms = sorted(s.scalars(select(Instrument.tradingsymbol).where(
             Instrument.exchange == "NSE", Instrument.segment == "NSE", Instrument.instrument_type == "EQ")))
     syms = [x for x in syms if not ODD_SERIES.search(x)]      # keep EQ series (BAJAJ-AUTO yes, XYZ-BE / SGB no)
-    rows = []
+    if not syms:
+        raise NoQuotes("Couldn't load Zerodha's NSE instrument list, so there are no stocks to scan. "
+                       "Check that you're logged in to Zerodha today.")
+    rows, errors = [], []
     for i in range(0, len(syms), 500):
         keys = [f"NSE:{x}" for x in syms[i:i + 500]]
         try:
@@ -57,10 +68,15 @@ def build_universe(kite, size: int = UNIVERSE_SIZE) -> list[str]:
                 rows.append((key.split(":", 1)[1], ltp, ltp * vol / 1e7))
         except Exception as e:                                            # one bad chunk shouldn't stop the scan
             log.warning("quote chunk %d failed: %s", i, e)
+            errors.append(f"{type(e).__name__}: {e}")
+    if not rows:
+        raise NoQuotes(f"Zerodha returned no prices for {len(syms)} NSE stocks"
+                       f" ({(errors[0] if errors else 'empty answer')[:200]}). {PLAN_HINT}")
     df = pd.DataFrame(rows, columns=["symbol", "ltp", "value_cr"])
     df = df[(df.ltp >= MIN_PRICE) & (df.value_cr >= MIN_VALUE_CR)].sort_values("value_cr", ascending=False)
     out = df.symbol.head(size).tolist()
-    UNIVERSE_FILE.write_text(json.dumps({"date": str(dt.date.today()), "symbols": out}))
+    if out:                                       # never overwrite a good universe with an empty one
+        UNIVERSE_FILE.write_text(json.dumps({"date": str(dt.date.today()), "symbols": out}))
     return out
 
 
