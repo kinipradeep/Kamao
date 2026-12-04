@@ -169,3 +169,15 @@ def test_chartink_prefix_routes_alerts_into_live_scans(market, monkeypatch):
     with Session() as s:                                     # other tests read "the latest capture day"
         s.query(BrowserCapture).filter(BrowserCapture.source.like("screen:CK %")).delete(synchronize_session=False)
         s.commit()
+
+
+def test_no_prices_from_zerodha_gives_a_clear_reason_not_a_crash():
+    """Every quote call failing (e.g. a Kite Connect app on the free Personal plan) used to end in
+    "AttributeError: 'DataFrame' object has no attribute 'symbol'"."""
+    class NoData:
+        def quote(self, keys):
+            raise PermissionError("Insufficient permission for that call.")
+    with pytest.raises(intraday.NoQuotes, match="Insufficient permission.*paid Kite Connect plan"):
+        intraday.live_quotes(NoData(), ["INFY", "TCS"])
+    empty = intraday.live_quotes(NoData(), [])
+    assert list(empty.columns) == intraday.QUOTE_COLS and empty.empty

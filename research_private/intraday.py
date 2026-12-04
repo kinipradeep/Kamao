@@ -32,14 +32,22 @@ class MarketClosed(RuntimeError):
 
 
 # ------------------------------------------------------------------ live data
+QUOTE_COLS = ["symbol", "ltp", "open", "high", "low", "prev_close", "volume", "vwap", "upper_circuit", "ts"]
+
+
+class NoQuotes(RuntimeError):
+    pass
+
+
 def live_quotes(kite, symbols: list[str]) -> pd.DataFrame:
-    rows = []
+    rows, errors = [], []
     for i in range(0, len(symbols), 500):
         keys = [f"NSE:{x}" for x in symbols[i:i + 500]]
         try:
             got = kite.quote(keys)
         except Exception as e:
             log.warning("quote chunk %d failed: %s", i, e)
+            errors.append(f"{type(e).__name__}: {e}")
             continue
         for key, q in got.items():
             o = q.get("ohlc") or {}
@@ -47,8 +55,13 @@ def live_quotes(kite, symbols: list[str]) -> pd.DataFrame:
                          "high": o.get("high"), "low": o.get("low"), "prev_close": o.get("close"),
                          "volume": q.get("volume") or 0, "vwap": q.get("average_price"),
                          "upper_circuit": q.get("upper_circuit_limit"), "ts": q.get("timestamp")})
-    df = pd.DataFrame(rows)
-    return df.dropna(subset=["ltp", "open", "high", "low", "prev_close"]) if not df.empty else df
+    df = pd.DataFrame(rows, columns=QUOTE_COLS)
+    df = df.dropna(subset=["ltp", "open", "high", "low", "prev_close"])
+    if df.empty and symbols:
+        why = errors[0] if errors else "Zerodha returned no prices"
+        raise NoQuotes(f"No live prices from Zerodha for {len(symbols)} stocks ({why[:200]}). Live quotes need the "
+                       "paid Kite Connect plan on the app you logged in with; the free Personal plan has no market data.")
+    return df
 
 
 def session_fraction(now: dt.datetime) -> float:
@@ -267,6 +280,9 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
         universe = scanner.saved_universe()
         if not universe:
             universe = scanner.build_universe(kite)
+        if not universe and not ck:
+            raise NoQuotes("No stock universe yet: run the swing scan once (Recommendations -> Run now) so Kamao "
+                           "can pick the most traded stocks")
         extra = [s for s in ck if s not in set(universe)]
         if extra:
             _top_up_history(kite, extra[:MAX_CHARTINK_EXTRA])
