@@ -207,6 +207,8 @@ The return and R-multiple then feed back in three ways:
 
 No strategy guarantees profit. Most individual intraday traders lose money (SEBI found 7 in 10 did in FY23), which is why live money waits for the lab and the ladder.
 
+**Dhan.** Link your Dhan account under Family & limits (client ID + API key + secret; on Dhan Web set the redirect URL to `https://app.<domain>/dhan/callback` and whitelist the server's static IP). Log in to Dhan once a day from Home (Dhan's own page; tokens last 24 hours). Place order lets you pick Zerodha or Dhan; Dhan orders are checked against Zerodha's live quotes (so keep Zerodha logged in too), with the stop placed as a Dhan Forever order (delivery) or SL order (intraday). The Autopilot gets a separate **Dhan pot** with its own size, limits and live switch. Real Dhan orders also need `DHAN_ALLOW_ORDERS=1`. Dhan's trading API is free; Kamao doesn't use the paid data API.
+
 **Screeners.** Build Chartink-style screens on Zerodha daily data: pick from presets (volume breakout, near 52-week high, pullback to 20 EMA, oversold in uptrend, golden cross, RSI momentum turn) or combine up to five conditions (field, comparison, field × multiple or a number). Active screens join every scan, and **Backtest** shows how the screen's signals did after costs.
 
 **Every trading morning:** each person opens the app and taps "Log in to Zerodha" (manual login, required by the exchange; the session ends at 06:00 IST).

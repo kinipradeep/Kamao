@@ -28,6 +28,11 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   hostname (`PRIVATE_DOMAIN`, never the public site's origin) behind password + TOTP (owner decision, Dec 2026); never
   publish its container port, never weaken its sign-in, and accept postbacks only with a valid checksum.
   `tests/test_kite_private.py` asserts invplat/ never imports research_private or kiteconnect — keep it passing.
+- `research_private/dhan.py` Dhan (DhanHQ v2), trading only: prices/candles always come from Kite (no paid Dhan data
+  API). Daily login via Dhan's API-key consent page (owner decision, Dec 2026); never automate the PIN/TOTP and never
+  use Dhan's PIN+TOTP token endpoint. Token encrypted, 24 h. Orders need DHAN_ALLOW_ORDERS=1, the account's
+  trading_enabled and the VM's static IP whitelisted on Dhan. No Dhan postback endpoint (unsigned): order status is
+  polled. Same family rule, limits, preview -> confirm and audit (`order_audit.broker`) as Zerodha.
 - Private app users: one admin + sub-admins who must be IMMEDIATE FAMILY (spouse, dependent child, dependent
   parent) because all accounts share the VM's static IP. Never relax `accounts.FAMILY_RELATIONS`. TOTP is mandatory.
   Each person trades only their own account (`trading.py`): preview -> one-tap confirm, never auto-execute
@@ -42,6 +47,8 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   starts at 10% of the pot and moves only via the ladder; daily loss stop pauses entries, drawdown stop kills live until
   the owner re-arms. Every entry gets an exchange-side stop. Exits always run. It trades only the admin's own account,
   goes through `trading.py` risk checks and order audit, and learning/Kelly may shrink sizes but never raise limits.
+  A Dhan pot (owner decision, Dec 2026) runs beside it with its own AutoState row (`broker="dhan"`), size, live
+  opt-in, daily stop, drawdown kill and ladder; its real-money positions use mode "dhan". Same lab gate and decisions.
   Its decision engine (`decide.py`) weighs every candidate on all private evidence (lists, Chartink alerts, screens,
   forecast, live-logged AI verdicts, setup records as of that day) into P(win) after costs and EV; it may skip or
   shrink a trade, never enlarge it. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore

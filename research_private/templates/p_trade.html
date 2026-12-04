@@ -1,7 +1,10 @@
 {% extends "p_base.html" %}{% block body %}<div class="card"><h2>Order ticket</h2>
-{% if not acct %}<p class="warn">No Zerodha account linked to you.</p>{% elif not (acct.trading_enabled and allow_orders) %}<p class="warn">Trading is off for your account{% if not allow_orders %} (server switch KITE_ALLOW_ORDERS=0){% endif %}. You can still preview.</p>{% endif %}
+{% set bname = 'Dhan' if broker == 'dhan' else 'Zerodha' %}
+{% if has_dhan and has_zerodha %}<p>Account: {% for b, n in (('zerodha', 'Zerodha'), ('dhan', 'Dhan')) %}<a class="btn {{ '' if broker == b else 'ghost' }}" href="/trade?broker={{ b }}&symbol={{ symbol|urlencode }}&side={{ side }}&price={{ price }}&stop={{ stop }}&target={{ target }}&product={{ product }}&source={{ source|urlencode }}">{{ n }}</a> {% endfor %}</p>{% endif %}
+{% if not acct %}<p class="warn">No {{ bname }} account linked to you.</p>{% elif not (acct.trading_enabled and allow_orders) %}<p class="warn">Trading is off for your {{ bname }} account{% if not allow_orders %} (server switch {{ 'DHAN' if broker == 'dhan' else 'KITE' }}_ALLOW_ORDERS=0){% endif %}. You can still preview.</p>{% endif %}
+{% if broker == 'dhan' %}<p class="muted">Dhan order: prices and checks use Zerodha's quotes, so log in to Zerodha today too. The stop-loss is placed as a Dhan Forever order.</p>{% endif %}
 {% if suggestion is not none %}<p class="ok">Suggested size: <b>{{ suggestion }}</b> shares (risks about {{ acct.risk_per_trade_pct }}% of your account if the stop-loss hits).</p>{% endif %}
-<form method="post" action="/trade/preview"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="source" value="{{ source }}">
+<form method="post" action="/trade/preview"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="source" value="{{ source }}"><input type="hidden" name="broker" value="{{ broker }}">
 <div class="row"><label>Symbol (NSE)<input name="symbol" value="{{ symbol }}" required></label>
 <label>Side<select name="side"><option {{ 'selected' if side == 'BUY' }}>BUY</option><option {{ 'selected' if side == 'SELL' }}>SELL</option></select></label>
 <label>Quantity<input name="qty" type="number" min="1" value="{{ suggestion or '' }}" required></label>

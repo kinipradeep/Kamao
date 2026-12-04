@@ -1,9 +1,10 @@
 {% extends "p_base.html" %}{% block body %}
 {% if bg_used %}<div class="card err"><b>Break-glass was used in the last 7 days.</b> If that wasn't you, check the activity log below, reset your password and authenticator, and review who has root on the server.</div>{% endif %}
 <div class="card"><h2>People</h2><p class="muted">Sub-admins must be immediate family (spouse, dependent child, dependent parent): every account sends orders from this VM's static IP, and Zerodha only allows sharing it within immediate family.</p>
-<table><tr><th>User</th><th>Role</th><th>Relation</th><th>MFA</th><th>Zerodha account</th><th></th></tr>
-{% for u in users %}{% set a = accts.get(u.id) %}<tr><td>{{ u.display_name or u.username }} <span class="muted">{{ u.username }}</span>{% if not u.active %} (inactive){% endif %}</td><td>{{ u.role }}</td><td>{{ u.relation }}</td><td>{{ 'on' if u.mfa_enabled else 'pending' }}</td>
+<table><tr><th>User</th><th>Role</th><th>Relation</th><th>MFA</th><th>Zerodha account</th><th>Dhan account</th><th></th></tr>
+{% for u in users %}{% set a = accts.get(u.id) %}{% set d = daccts.get(u.id) %}<tr><td>{{ u.display_name or u.username }} <span class="muted">{{ u.username }}</span>{% if not u.active %} (inactive){% endif %}</td><td>{{ u.role }}</td><td>{{ u.relation }}</td><td>{{ 'on' if u.mfa_enabled else 'pending' }}</td>
 <td>{% if a %}{{ a.label }} · {{ a.kite_user_id or 'not logged in yet' }}{% else %}—{% endif %}</td>
+<td>{% if d %}{{ d.label }} · {{ d.client_id }}{% else %}—{% endif %}</td>
 <td>{% if u.role == 'subadmin' %}<form method="post" action="/admin/users/{{ u.id }}/reset-mfa" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Reset authenticator</button></form>
 <form method="post" action="/admin/users/{{ u.id }}/temp-password" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Temporary password</button></form>
 <form method="post" action="/admin/users/{{ u.id }}/{{ 'deactivate' if u.active else 'reactivate' }}" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn {{ 'red' if u.active else 'ghost' }}">{{ 'Deactivate' if u.active else 'Reactivate' }}</button></form>{% endif %}</td></tr>{% endfor %}</table></div>
@@ -19,10 +20,20 @@ Your static IP applies to all of them.</p>
 <label>Label<input name="label" placeholder="e.g. Spouse's Zerodha" required></label><label>API key<input name="api_key" required></label><label>API secret<input name="api_secret" type="password" required></label></div>
 <label><input type="checkbox" name="family_confirmed" value="yes" style="width:auto"> I confirm this person is my immediate family as defined by SEBI/NSE, and I understand sharing the static IP declares this to Zerodha.</label>
 <button class="btn">Link account</button></form></div>
-{% for uid, a in accts.items() %}<div class="card"><h3>{{ a.label }} — limits</h3><form method="post" action="/admin/accounts/{{ a.id }}"><input type="hidden" name="token" value="{{ csrf }}"><div class="row">
+<div class="card"><h3>Link a Dhan account</h3><p class="muted">On Dhan Web: Profile → <b>Access DhanHQ APIs</b> → switch to <b>API key</b>, and set
+Redirect URL <code>{{ base_url }}/dhan/callback</code> (leave Postback empty: Kamao checks order status itself). Add this server's static IP under
+<b>Static IP</b> (the same one Zerodha uses). The trading API is free; Kamao doesn't need Dhan's paid data API because prices come from Zerodha.
+Then set <code>DHAN_ALLOW_ORDERS=1</code> in the server settings to allow Dhan orders.</p>
+<form method="post" action="/admin/dhan"><input type="hidden" name="token" value="{{ csrf }}"><div class="row">
+<label>Person<select name="owner_id">{% for u in users if u.active and not daccts.get(u.id) %}<option value="{{ u.id }}">{{ u.display_name or u.username }}</option>{% endfor %}</select></label>
+<label>Label<input name="label" placeholder="e.g. My Dhan" required></label><label>Dhan client ID<input name="client_id" inputmode="numeric" required></label>
+<label>API key<input name="api_key" required></label><label>API secret<input name="api_secret" type="password" required></label></div>
+<label><input type="checkbox" name="family_confirmed" value="yes" style="width:auto"> For a family member: I confirm they are my immediate family, and I'll ask Dhan to map their account to this static IP.</label>
+<button class="btn">Link Dhan account</button></form></div>
+{% for broker, items in (('zerodha', accts), ('dhan', daccts)) %}{% for uid, a in items.items() %}<div class="card"><h3>{{ a.label }} ({{ 'Dhan' if broker == 'dhan' else 'Zerodha' }}) — limits</h3><form method="post" action="/admin/accounts/{{ a.id }}"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="broker" value="{{ broker }}"><div class="row">
 <label>Max order value ₹<input name="max_order_value" type="number" value="{{ a.max_order_value|int }}"></label><label>Max orders/day<input name="max_orders_per_day" type="number" value="{{ a.max_orders_per_day }}"></label>
 <label>Max position % of account<input name="max_position_pct" type="number" step="0.5" value="{{ a.max_position_pct }}"></label><label>Risk per trade %<input name="risk_per_trade_pct" type="number" step="0.1" value="{{ a.risk_per_trade_pct }}"></label></div>
 <label><input type="checkbox" name="trading_enabled" value="yes" style="width:auto" {{ 'checked' if a.trading_enabled }}> Trading enabled</label>
-<label><input type="checkbox" name="allow_intraday" value="yes" style="width:auto" {{ 'checked' if a.allow_intraday }}> Allow intraday (MIS)</label><button class="btn ghost">Save</button></form></div>{% endfor %}
+<label><input type="checkbox" name="allow_intraday" value="yes" style="width:auto" {{ 'checked' if a.allow_intraday }}> Allow intraday (MIS)</label><button class="btn ghost">Save</button></form></div>{% endfor %}{% endfor %}
 {% include "p_emergency.html" %}
 {% include "p_audit.html" %}{% endblock %}

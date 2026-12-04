@@ -1,11 +1,12 @@
-"""Order placement for a person's OWN Zerodha account, with one-tap confirmation.
+"""Order placement for a person's OWN Zerodha or Dhan account, with one-tap confirmation.
 
 Flow: build ticket -> preview (risk checks + Kite margin calc, no order sent) -> person taps confirm
 within 90 s -> order placed (+ stop-loss: GTT for delivery, SL order for intraday) -> audit log.
 
 Hard rules:
   * You can only trade the account you own (admin can't trade family accounts and vice versa).
-  * Global switch KITE_ALLOW_ORDERS=1 and the account's trading_enabled flag must both be on.
+  * Global switch (KITE_ALLOW_ORDERS=1 for Zerodha, DHAN_ALLOW_ORDERS=1 for Dhan) and the account's
+    trading_enabled flag must both be on. Dhan orders use Zerodha's quotes for the checks.
   * Orders come from the VM's registered static IP; we stay well under 10 orders/second.
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from dataclasses import asdict, dataclass
 from sqlalchemy import func, select
 from .kite import settings as ksettings
 from .kite.client import get_client
-from .kite.store import KiteAccount, OrderAudit, Session
+from .kite.store import DhanAccount, KiteAccount, OrderAudit, Session
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CONFIRM_TTL_S = 90
@@ -26,6 +27,31 @@ _PENDING: dict[str, dict] = {}
 
 class TradeRefused(Exception):
     pass
+
+
+BROKERS = {"zerodha": "Zerodha", "dhan": "Dhan"}
+
+
+def _model(broker: str):
+    return DhanAccount if broker == "dhan" else KiteAccount
+
+
+def orders_allowed(broker: str = "zerodha") -> bool:
+    if broker == "dhan":
+        from . import dhan
+        return dhan.ALLOW_ORDERS
+    return ksettings.KITE_ALLOW_ORDERS
+
+
+def client(broker: str, account_id: int, allow_orders: bool = False):
+    if broker == "dhan":
+        from . import dhan
+        return dhan.get_client(account_id, allow_orders=allow_orders)
+    return get_client(account_id, allow_orders=allow_orders)
+
+
+def _gtt_id(ref, broker: str):
+    return str(ref) if broker == "dhan" else int(ref)
 
 
 @dataclass
@@ -56,11 +82,12 @@ def size_position(equity: float, risk_pct: float, entry: float, stop: float, max
     return max(0, min(qty, math.floor(max_value / entry)))
 
 
-def _orders_today(account_id: int) -> int:
+def _orders_today(account_id: int, broker: str = "zerodha") -> int:
     start = dt.datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
     with Session() as s:
         return s.scalar(select(func.count(OrderAudit.id)).where(
-            OrderAudit.account_id == account_id, OrderAudit.action == "place", OrderAudit.at >= start)) or 0
+            OrderAudit.account_id == account_id, OrderAudit.broker == broker, OrderAudit.action == "place",
+            OrderAudit.at >= start)) or 0
 
 
 def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now: dt.datetime | None = None) -> list[str]:
@@ -94,34 +121,36 @@ def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now:
             p.append("Stop-loss is on the wrong side of the entry price")
     if t.order_type == "MARKET" and not market_open(now):
         p.append("Market orders only during market hours (09:15–15:30 IST); use a limit order for after-market")
-    if _orders_today(acct.id) >= acct.max_orders_per_day:
+    if _orders_today(acct.id, "dhan" if isinstance(acct, DhanAccount) else "zerodha") >= acct.max_orders_per_day:
         p.append(f"Daily order limit reached ({acct.max_orders_per_day})")
     return p
 
 
-def _audit(user_id, account_id, action, request, result=None, source=None):
+def _audit(user_id, account_id, action, request, result=None, source=None, broker="zerodha"):
     with Session() as s:
         s.add(OrderAudit(user_id=user_id, account_id=account_id, action=action, request=request,
-                         result=result, source=source))
+                         result=result, source=source, broker=broker))
         s.commit()
 
 
-def _account_for(user_id: int) -> KiteAccount:
+def _account_for(user_id: int, broker: str = "zerodha"):
+    M = _model(broker)
     with Session() as s:
-        acct = s.scalar(select(KiteAccount).where(KiteAccount.owner_id == user_id))
+        acct = s.scalar(select(M).where(M.owner_id == user_id))
     if not acct:
-        raise TradeRefused("No Zerodha account is linked to you")
+        raise TradeRefused(f"No {BROKERS[broker]} account is linked to you")
     return acct
 
 
-def preview(user_id: int, t: Ticket, kite=None, now: dt.datetime | None = None) -> dict:
+def preview(user_id: int, t: Ticket, kite=None, now: dt.datetime | None = None, broker: str = "zerodha") -> dict:
     """Checks + margin estimate. Sends no order. Returns a one-time confirm token if clean."""
-    acct = _account_for(user_id)
-    if not ksettings.KITE_ALLOW_ORDERS:
-        raise TradeRefused("Trading is switched off on this server (KITE_ALLOW_ORDERS=0)")
+    acct = _account_for(user_id, broker)
+    if not orders_allowed(broker):
+        raise TradeRefused(f"{BROKERS[broker]} trading is switched off on this server "
+                           f"({'DHAN' if broker == 'dhan' else 'KITE'}_ALLOW_ORDERS=0)")
     if not acct.trading_enabled:
         raise TradeRefused("Trading isn't enabled for this account yet (admin setting)")
-    kite = kite or get_client(acct.id)
+    kite = kite or client(broker, acct.id)
     key = f"{t.exchange}:{t.symbol}"
     quote = kite.quote([key]).get(key, {})
     if not quote:
@@ -139,12 +168,12 @@ def preview(user_id: int, t: Ticket, kite=None, now: dt.datetime | None = None) 
     except Exception as e:                            # margin API is advisory
         problems.append(f"Couldn't verify margin: {e}")
     out = {"ticket": asdict(t), "ltp": quote.get("last_price"), "equity": equity, "margin": margin,
-           "problems": problems, "variety": "regular" if market_open(now) else "amo"}
-    _audit(user_id, acct.id, "preview", asdict(t), {"problems": problems, "margin": margin}, t.source)
+           "problems": problems, "variety": "regular" if market_open(now) else "amo", "broker": broker}
+    _audit(user_id, acct.id, "preview", asdict(t), {"problems": problems, "margin": margin}, t.source, broker)
     if not problems:
         token = secrets.token_urlsafe(24)
         _PENDING[token] = {"user_id": user_id, "account_id": acct.id, "ticket": t, "variety": out["variety"],
-                           "exp": time.time() + CONFIRM_TTL_S}
+                           "exp": time.time() + CONFIRM_TTL_S, "broker": broker}
         out["confirm_token"] = token
     return out
 
@@ -156,13 +185,14 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
         raise TradeRefused("This confirmation expired or isn't yours — preview the order again")
     t: Ticket = pend["ticket"]
     acct_id = pend["account_id"]
+    broker = pend.get("broker", "zerodha")
     with Session() as s:                              # re-check: an emergency stop may have happened since preview
-        live = s.get(KiteAccount, acct_id)
-    if not ksettings.KITE_ALLOW_ORDERS or not live or not live.trading_enabled:
+        live = s.get(_model(broker), acct_id)
+    if not orders_allowed(broker) or not live or not live.trading_enabled:
         _audit(user_id, acct_id, "refused", {"symbol": t.symbol, "qty": t.qty}, {"error": "trading switched off"},
-               t.source)
+               t.source, broker)
         raise TradeRefused("Trading was switched off after your preview; nothing was sent")
-    kite = kite or get_client(acct_id, allow_orders=True)
+    kite = kite or client(broker, acct_id, allow_orders=True)
     params = dict(variety=pend["variety"], exchange=t.exchange, tradingsymbol=t.symbol, transaction_type=t.side,
                   quantity=t.qty, product=t.product, order_type=t.order_type, validity="DAY",
                   tag="kamao")
@@ -173,13 +203,13 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
     try:
         order_id = kite.place_order(**params)
     except Exception as e:
-        _audit(user_id, acct_id, "error", params, {"error": str(e)}, t.source)
-        raise TradeRefused(f"Zerodha rejected the order: {e}") from e
-    _audit(user_id, acct_id, "place", params, {"order_id": order_id}, t.source)
-    result = {"order_id": order_id, "stop": None}
+        _audit(user_id, acct_id, "error", params, {"error": str(e)}, t.source, broker)
+        raise TradeRefused(f"{BROKERS[broker]} rejected the order: {e}") from e
+    _audit(user_id, acct_id, "place", params, {"order_id": order_id}, t.source, broker)
+    result = {"order_id": order_id, "stop": None, "broker": broker}
     if t.stop_loss and t.side == "BUY":
-        result["stop"] = _protect(user_id, acct_id, kite, t)
-    if t.source.startswith("idea:"):
+        result["stop"] = _protect(user_id, acct_id, kite, t, broker)
+    if t.source.startswith("idea:") and broker == "zerodha":
         from . import bot
         try:
             bot.mark_taken(int(t.source.split(":", 1)[1]), user_id, t.qty,
@@ -189,7 +219,7 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
     return result
 
 
-def _protect(user_id, acct_id, kite, t: Ticket):
+def _protect(user_id, acct_id, kite, t: Ticket, broker: str = "zerodha"):
     """Stop-loss after entry: GTT (single or OCO with target) for delivery, SL order for intraday."""
     try:
         if t.product == "CNC":
@@ -204,27 +234,28 @@ def _protect(user_id, acct_id, kite, t: Ticket):
                 triggers, gtt_type = [t.stop_loss, t.target], "two-leg"
             gid = kite.place_gtt(trigger_type=gtt_type, tradingsymbol=t.symbol, exchange=t.exchange,
                                  trigger_values=triggers, last_price=ltp, orders=legs)
-            _audit(user_id, acct_id, "gtt", {"triggers": triggers}, {"gtt": gid}, t.source)
+            _audit(user_id, acct_id, "gtt", {"triggers": triggers}, {"gtt": gid}, t.source, broker)
             return {"gtt": gid}
         oid = kite.place_order(variety="regular", exchange=t.exchange, tradingsymbol=t.symbol,
                                transaction_type="SELL", quantity=t.qty, product="MIS", order_type="SL",
                                trigger_price=t.stop_loss, price=round(t.stop_loss * 0.995, 1), validity="DAY",
                                tag="kamao-sl")
-        _audit(user_id, acct_id, "place", {"stop_loss": t.stop_loss}, {"order_id": oid}, t.source)
+        _audit(user_id, acct_id, "place", {"stop_loss": t.stop_loss}, {"order_id": oid}, t.source, broker)
         return {"sl_order": oid}
     except Exception as e:
-        _audit(user_id, acct_id, "error", {"stop_loss": t.stop_loss}, {"error": str(e)}, t.source)
-        return {"error": f"Entry placed but stop-loss failed: {e} — set it manually in Kite"}
+        _audit(user_id, acct_id, "error", {"stop_loss": t.stop_loss}, {"error": str(e)}, t.source, broker)
+        return {"error": f"Entry placed but stop-loss failed: {e} — set it manually in {BROKERS[broker]}"}
 
 
 # ------------------------------------------------------------------ Autopilot (owner-enabled, capped)
-def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime | None = None) -> str:
+def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime | None = None,
+               broker: str = "zerodha") -> str:
     """Autopilot entry order on the admin's own account. Same checks as a manual order (server switch,
     account switch, risk limits, circuit band, daily order count), market hours only, no confirm step:
     the owner switched the Autopilot's live mode on explicitly and it is capped by its own pot and limits."""
     with Session() as s:
-        acct = s.get(KiteAccount, account_id)
-    if not ksettings.KITE_ALLOW_ORDERS or not acct or not acct.trading_enabled:
+        acct = s.get(_model(broker), account_id)
+    if not orders_allowed(broker) or not acct or not acct.trading_enabled:
         raise TradeRefused("Trading is switched off (server or account)")
     if not market_open(now):
         raise TradeRefused("Autopilot only trades during market hours")
@@ -235,7 +266,7 @@ def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime
     equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
     problems = risk_problems(t, acct, quote, equity, now)
     if problems:
-        _audit(owner_id, account_id, "refused", asdict(t), {"problems": problems}, t.source)
+        _audit(owner_id, account_id, "refused", asdict(t), {"problems": problems}, t.source, broker)
         raise TradeRefused("; ".join(problems))
     params = dict(variety="regular", exchange=t.exchange, tradingsymbol=t.symbol, transaction_type=t.side,
                   quantity=t.qty, product=t.product, order_type=t.order_type, validity="DAY", tag="kamao-auto")
@@ -246,29 +277,29 @@ def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime
     try:
         order_id = kite.place_order(**params)
     except Exception as e:
-        _audit(owner_id, account_id, "error", params, {"error": str(e)}, t.source)
-        raise TradeRefused(f"Zerodha rejected the order: {e}") from e
-    _audit(owner_id, account_id, "place", params, {"order_id": order_id}, t.source)
+        _audit(owner_id, account_id, "error", params, {"error": str(e)}, t.source, broker)
+        raise TradeRefused(f"{BROKERS[broker]} rejected the order: {e}") from e
+    _audit(owner_id, account_id, "place", params, {"order_id": order_id}, t.source, broker)
     return str(order_id)
 
 
-def auto_protect(account_id: int, owner_id: int, kite, t: Ticket) -> dict:
-    """Exchange-side stop after the entry fills: GTT (with target) for delivery, SL order for intraday."""
-    return _protect(owner_id, account_id, kite, t)
+def auto_protect(account_id: int, owner_id: int, kite, t: Ticket, broker: str = "zerodha") -> dict:
+    """Exchange-side stop after the entry fills: GTT/Forever order (with target) for delivery, SL order intraday."""
+    return _protect(owner_id, account_id, kite, t, broker)
 
 
 def auto_exit(account_id: int, owner_id: int, kite, symbol: str, qty: int, product: str, stop_ref: str | None,
-              price: float | None = None, source: str = "autopilot") -> str:
+              price: float | None = None, source: str = "autopilot", broker: str = "zerodha") -> str:
     """Close an Autopilot position: remove its stop (GTT or SL order) first, then sell. Exits are always
     allowed (even after a kill switch) so positions are never left without management."""
     if stop_ref:
         try:
             if product == "CNC":
-                kite.delete_gtt(int(stop_ref))
+                kite.delete_gtt(_gtt_id(stop_ref, broker))
             else:
                 kite.cancel_order(variety="regular", order_id=stop_ref)
         except Exception as e:                        # already triggered / gone: carry on with the sell
-            _audit(owner_id, account_id, "error", {"cancel_stop": stop_ref}, {"error": str(e)}, source)
+            _audit(owner_id, account_id, "error", {"cancel_stop": stop_ref}, {"error": str(e)}, source, broker)
     params = dict(variety="regular", exchange="NSE", tradingsymbol=symbol, transaction_type="SELL", quantity=qty,
                   product=product, validity="DAY", tag="kamao-auto")
     if price:
@@ -278,7 +309,7 @@ def auto_exit(account_id: int, owner_id: int, kite, symbol: str, qty: int, produ
     try:
         oid = kite.place_order(**params)
     except Exception as e:
-        _audit(owner_id, account_id, "error", params, {"error": str(e)}, source)
+        _audit(owner_id, account_id, "error", params, {"error": str(e)}, source, broker)
         raise TradeRefused(f"Exit order rejected: {e}") from e
-    _audit(owner_id, account_id, "place", params, {"order_id": oid}, source)
+    _audit(owner_id, account_id, "place", params, {"order_id": oid}, source, broker)
     return str(oid)

@@ -8,15 +8,16 @@
 {% if not allow_orders %}<p class="warn">The server's order switch is off (KITE_ALLOW_ORDERS=0), so only paper trading can run.</p>{% endif %}
 {% if not st.account_id %}<p class="warn">No Zerodha account is linked to the admin yet (Family &amp; limits), so only paper trading can run.</p>{% endif %}
 <div class="row">
-{% for mode in ('paper', 'live') %}{% set m = a[mode] %}<div class="card" style="margin:0"><div class="muted">{{ 'Paper (simulated)' if mode == 'paper' else 'Live (real money)' }}{% if mode == 'live' %} · {{ 'ON' if st.live_on else 'off' }}{% else %} · {{ 'ON' if st.paper_on else 'off' }}{% endif %}</div>
+{% set modes = ('paper', 'live', 'dhan') if a.dstate else ('paper', 'live') %}
+{% for mode in modes %}{% set m = a[mode] %}{% set pst = a.dstate if mode == 'dhan' else st %}<div class="card" style="margin:0"><div class="muted">{{ {'paper': 'Paper (simulated)', 'live': 'Zerodha live (real money)', 'dhan': 'Dhan live (real money)'}[mode] }}{% if mode == 'paper' %} · {{ 'ON' if st.paper_on else 'off' }}{% else %} · {{ 'ON' if pst.live_on else 'off' }}{% endif %}</div>
 <div class="big {{ 'pos' if m.pnl > 0 else 'neg' if m.pnl < 0 else '' }}">₹{{ '{:,.0f}'.format(m.pnl) }}</div>
 <div class="muted">{{ m.trades }} trades{% if m.win_rate is not none %} · {{ '%.0f'|format(m.win_rate * 100) }}% winners{% endif %} · today ₹{{ '{:,.0f}'.format(m.today) }} · charges ₹{{ '{:,.0f}'.format(m.charges) }}<br>capital ₹{{ '{:,.0f}'.format(m.capital) }} · in use ₹{{ '{:,.0f}'.format(m.exposure) }} · {{ m.open|length }} open</div></div>{% endfor %}
 </div></div>
 
 <div class="card"><h3>Open positions</h3><table><tr><th>Mode</th><th>Stock</th><th>Style</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit by</th><th>Status</th><th></th></tr>
-{% for mode in ('paper', 'live') %}{% for p in a[mode].open %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }} <span class="muted">{{ p.product }}</span></td><td>{{ p.qty }}</td><td>{{ p.entry }}</td><td class="neg">{{ p.stop }}</td><td class="pos">{{ p.target or '—' }}</td><td>{{ p.exit_by.strftime('%d %b') }}</td><td>{{ p.status }}{% if p.note %} <span class="muted">{{ p.note }}</span>{% endif %}</td>
+{% for mode in modes %}{% for p in a[mode].open %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }} <span class="muted">{{ p.product }}</span></td><td>{{ p.qty }}</td><td>{{ p.entry }}</td><td class="neg">{{ p.stop }}</td><td class="pos">{{ p.target or '—' }}</td><td>{{ p.exit_by.strftime('%d %b') }}</td><td>{{ p.status }}{% if p.note %} <span class="muted">{{ p.note }}</span>{% endif %}</td>
 <td><form method="post" action="/autopilot/close/{{ p.id }}" data-confirm="Close {{ p.symbol }} now?"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Close</button></form></td></tr>{% endfor %}{% endfor %}
-{% if not a.paper.open and not a.live.open %}<tr><td colspan="10" class="muted">None. Entries happen in each style's window: swing 09:25–10:00, day trade 09:25–10:30, BTST 15:00–15:20, momentum on the first trading day of the month.</td></tr>{% endif %}</table></div>
+{% if not a.paper.open and not a.live.open and not (a.dstate and a.dhan.open) %}<tr><td colspan="10" class="muted">None. Entries happen in each style's window: swing 09:25–10:00, day trade 09:25–10:30, BTST 15:00–15:20, momentum on the first trading day of the month.</td></tr>{% endif %}</table></div>
 
 <div class="card"><h3>Decisions today <span class="muted">(every candidate weighed on all the evidence; best expected value first)</span></h3>
 <table><tr><th>Stock</th><th>Style</th><th>P(win)</th><th>Break-even</th><th>EV (R)</th><th>Decision</th><th>Why</th></tr>
@@ -42,8 +43,8 @@ Model: {% for g in ('swing', 'intraday', 'btst') %}{{ g }} {{ (dmodels.get(g) or
 {% if lab_state.error %}<p class="err">{{ lab_state.error }}</p>{% endif %}
 <p class="muted">Each style also has a live check from its own results: once a style has 20 closed trades, its size follows a quarter of its Kelly estimate{% for k, v in a.kelly.items() %}{% if v is not none %} · {{ k }} {{ '%+.2f'|format(v) }}{% endif %}{% endfor %}. A style whose estimate turns negative stops opening new trades until it recovers.</p></div>
 
-<div class="card"><h3>Settings and limits</h3>
-<form method="post" action="/autopilot/settings"><input type="hidden" name="token" value="{{ csrf }}"><div class="row">
+<div class="card"><h3>Zerodha pot: settings and limits</h3>
+<form method="post" action="/autopilot/settings"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="broker" value="zerodha"><div class="row">
 <label>Pot ₹<input name="pot" type="number" value="{{ st.pot|int }}" min="10000" step="1000"></label>
 <label>Risk per trade (% of pot, max 1)<input name="risk" type="number" step="0.1" value="{{ st.risk_per_trade_pct }}"></label>
 <label>Max open positions<input name="max_positions" type="number" value="{{ st.max_positions }}" min="1" max="10"></label>
@@ -56,8 +57,25 @@ Model: {% for g in ('swing', 'intraday', 'btst') %}{{ g }} {{ (dmodels.get(g) or
 <button class="btn">Save</button></form>
 <p class="muted">The live slice grows 10% → 25% → 50% → 100% of the pot after each run of 20 live trades that made money (profit factor ≥ 1.2, drawdown under half the limit), and steps back after a losing run. The daily stop pauses new trades until tomorrow; the drawdown stop switches live off until you re-arm. Exits always run. Your account's own limits (Family &amp; limits) and the emergency stop still apply.</p></div>
 
+
+{% if a.dstate %}{% set d = a.dstate %}<div class="card"><h3>Dhan pot: settings and limits <span class="muted">(real money on your Dhan account; same decisions, its own limits)</span></h3>
+{% if d.live_killed %}<p class="err"><b>Dhan live was switched off:</b> {{ d.halted_reason }}.</p>
+<form method="post" action="/autopilot/rearm"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="broker" value="dhan"><label><input type="checkbox" name="understand" value="yes" style="width:auto"> I've reviewed what happened; re-arm at the smallest live slice</label><button class="btn ghost">Re-arm Dhan</button></form>
+{% elif d.halted_until %}<p class="warn">No new Dhan trades until {{ d.halted_until.strftime('%d %b') }}: {{ d.halted_reason }}</p>{% endif %}
+{% if not dhan_orders %}<p class="warn">The server's Dhan order switch is off (DHAN_ALLOW_ORDERS=0).</p>{% endif %}
+<form method="post" action="/autopilot/settings"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="broker" value="dhan"><div class="row">
+<label>Pot ₹<input name="pot" type="number" value="{{ d.pot|int }}" min="10000" step="1000"></label>
+<label>Risk per trade (% of pot, max 1)<input name="risk" type="number" step="0.1" value="{{ d.risk_per_trade_pct }}"></label>
+<label>Max open positions<input name="max_positions" type="number" value="{{ d.max_positions }}" min="1" max="10"></label>
+<label>Daily loss stop (% of pot)<input name="daily" type="number" step="0.5" value="{{ d.daily_loss_pct }}"></label>
+<label>Drawdown stop (% of pot)<input name="drawdown" type="number" step="1" value="{{ d.max_drawdown_pct }}"></label></div>
+<p>Styles: {% for x in styles %}<label style="display:inline-block;margin-right:14px"><input type="checkbox" name="styles" value="{{ x }}" style="width:auto" {{ 'checked' if x in d.styles }}> {{ {'swing': 'Swing', 'momentum': 'Monthly momentum', 'intraday': 'Day trade (MIS)', 'btst': 'Buy today, sell tomorrow'}[x] }}</label>{% endfor %}</p>
+<label><input type="checkbox" name="live_on" value="yes" style="width:auto" {{ 'checked' if d.live_on }} {{ 'disabled' if d.live_killed }}> <b>Dhan live trading on</b> (real orders, {{ '%.0f'|format(d.live_fraction * 100) }}% of this pot = ₹{{ '{:,.0f}'.format(d.pot * d.live_fraction) }} at most)</label>
+{% if not d.live_on %}<label><input type="checkbox" name="understand" value="yes" style="width:auto"> I understand this places real orders on my Dhan account within these limits, and losses are possible.</label>{% endif %}
+<button class="btn">Save Dhan pot</button></form>
+<p class="muted">Each trading day: log in to Zerodha (prices) and to Dhan (orders). A style trades on Dhan only once it has passed the lab, like Zerodha live. Stops are Dhan Forever orders (delivery) or SL orders (intraday).</p></div>{% endif %}
 <div class="card"><h3>Recent trades</h3><table><tr><th>Mode</th><th>Stock</th><th>Style</th><th>Opened</th><th>Entry</th><th>Exit</th><th>Why</th><th>Charges</th><th>P&amp;L</th></tr>
-{% for mode in ('live', 'paper') %}{% for p in a[mode].recent %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }}</td><td>{{ p.opened_on.strftime('%d %b') }}</td><td>{{ p.entry }}</td><td>{{ p.exit_price }}</td><td>{{ p.exit_reason }}</td><td>₹{{ '%.0f'|format(p.charges or 0) }}</td><td class="{{ 'pos' if (p.pnl or 0) > 0 else 'neg' }}">₹{{ '{:,.0f}'.format(p.pnl or 0) }}</td></tr>{% endfor %}{% endfor %}
+{% for mode in modes|reverse %}{% for p in a[mode].recent %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }}</td><td>{{ p.opened_on.strftime('%d %b') }}</td><td>{{ p.entry }}</td><td>{{ p.exit_price }}</td><td>{{ p.exit_reason }}</td><td>₹{{ '%.0f'|format(p.charges or 0) }}</td><td class="{{ 'pos' if (p.pnl or 0) > 0 else 'neg' }}">₹{{ '{:,.0f}'.format(p.pnl or 0) }}</td></tr>{% endfor %}{% endfor %}
 </table>
-{% for mode in ('paper', 'live') %}{% if a[mode].by_style %}<p class="muted">{{ mode|capitalize }} by style: {% for k, v in a[mode].by_style.items() %}{{ k }} {{ v.trades }} trades, {{ '%.0f'|format(v.wins / v.trades * 100) }}% winners, ₹{{ '{:,.0f}'.format(v.pnl) }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}{% endfor %}</div>
+{% for mode in modes %}{% if a[mode].by_style %}<p class="muted">{{ mode|capitalize }} by style: {% for k, v in a[mode].by_style.items() %}{{ k }} {{ v.trades }} trades, {{ '%.0f'|format(v.wins / v.trades * 100) }}% winners, ₹{{ '{:,.0f}'.format(v.pnl) }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}{% endfor %}</div>
 {% endblock %}

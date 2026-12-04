@@ -69,6 +69,34 @@ class KiteAccount(Base):
     allow_intraday: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class DhanAccount(Base):
+    """The owner's Dhan account (trading only; prices come from Zerodha). Same limits as a Kite account.
+    Dhan also whitelists the VM's static IP; family accounts on one IP need Dhan's approval."""
+    __tablename__ = "dhan_accounts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("private_users.id"), unique=True)
+    label: Mapped[str] = mapped_column(String(64))
+    client_id: Mapped[str] = mapped_column(String(32))
+    api_key: Mapped[str] = mapped_column(String(128))
+    api_secret_enc: Mapped[str] = mapped_column(Text)
+    trading_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    family_declared_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    max_order_value: Mapped[float] = mapped_column(Float, default=100000.0)
+    max_orders_per_day: Mapped[int] = mapped_column(Integer, default=20)
+    max_position_pct: Mapped[float] = mapped_column(Float, default=10.0)
+    risk_per_trade_pct: Mapped[float] = mapped_column(Float, default=1.0)
+    allow_intraday: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class DhanSession(Base):
+    __tablename__ = "dhan_session"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    token_encrypted: Mapped[str] = mapped_column(Text)
+    login_time: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+
+
 class OrderAudit(Base):
     """Every order attempt, allowed or refused, with who did it and what Kite answered."""
     __tablename__ = "order_audit"
@@ -80,6 +108,7 @@ class OrderAudit(Base):
     request: Mapped[dict] = mapped_column(JSON)
     result: Mapped[dict | None] = mapped_column(JSON)
     source: Mapped[str | None] = mapped_column(String(64))   # manual | prediction:<id>
+    broker: Mapped[str] = mapped_column(String(8), default="zerodha", server_default="zerodha")
 
 
 class OrderUpdate(Base):
@@ -250,6 +279,7 @@ class AutoState(Base):
     learning loop never changes them."""
     __tablename__ = "auto_state"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    broker: Mapped[str] = mapped_column(String(8), default="zerodha", server_default="zerodha")   # one pot per broker
     account_id: Mapped[int | None] = mapped_column(Integer)             # the admin's own Zerodha account
     paper_on: Mapped[bool] = mapped_column(Boolean, default=True)
     live_on: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -272,7 +302,7 @@ class AutoPosition(Base):
     """A paper or real Autopilot trade, from entry to exit, with charges."""
     __tablename__ = "auto_positions"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    mode: Mapped[str] = mapped_column(String(8), index=True)            # paper | live
+    mode: Mapped[str] = mapped_column(String(8), index=True)            # paper | live (Zerodha) | dhan (live, Dhan)
     style: Mapped[str] = mapped_column(String(16))
     strategy: Mapped[str] = mapped_column(String(48))
     symbol: Mapped[str] = mapped_column(String(32), index=True)
@@ -384,11 +414,23 @@ _NEW_USER_COLUMNS = {   # added after the first release; created in place on exi
 }
 
 
+_NEW_COLUMNS = {   # table -> {column: DDL}, added in place on databases created before the column existed
+    "order_audit": {"broker": "VARCHAR(8) DEFAULT 'zerodha'"},
+    "auto_state": {"broker": "VARCHAR(8) DEFAULT 'zerodha'"},
+}
+
+
 def init_db():
     from sqlalchemy import inspect, text
     Base.metadata.create_all(engine)
-    have = {c["name"] for c in inspect(engine).get_columns("private_users")}
+    insp = inspect(engine)
+    have = {c["name"] for c in insp.get_columns("private_users")}
     with engine.begin() as conn:
         for col, ddl in _NEW_USER_COLUMNS.items():
             if col not in have:
                 conn.execute(text(f"ALTER TABLE private_users ADD COLUMN {col} {ddl}"))
+        for table, cols in _NEW_COLUMNS.items():
+            existing = {c["name"] for c in insp.get_columns(table)}
+            for col, ddl in cols.items():
+                if col not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))

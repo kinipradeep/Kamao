@@ -140,7 +140,7 @@ def test_every_setting_the_code_reads_is_rendered_or_optional():
     optional = {"CLAUDE_MODEL", "STOCKAGENT_DATA", "NEWS_FEEDS", "FETCH_MIN_INTERVAL", "USER_AGENT", "MAX_ATTACHMENT_MB",
                 "ATTACHMENT_HOSTS", "ADMIN_MFA_MAX_AGE_H", "DATA_DIR", "PRIVATE_DATA_DIR", "PRIVATE_DATABASE_URL",
                 "PRIVATE_PORT", "KAMAO_TESTING", "KAMAO_ADMIN_PASSWORD",
-                "INVITE_DAYS", "SITE_URL"}         # safe defaults (SITE_URL comes from DOMAIN) / set by compose
+                "INVITE_DAYS", "SITE_URL", "DHAN_API_BASE", "DHAN_AUTH_BASE"}   # Dhan sandbox override         # safe defaults (SITE_URL comes from DOMAIN) / set by compose
     rendered = set(render_env.PUBLIC) | set(render_env.PRIVATE)
     missing = keys - rendered - optional
     assert not missing, f"settings read by code but not written by the installer: {sorted(missing)}"
