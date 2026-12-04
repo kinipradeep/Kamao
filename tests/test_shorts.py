@@ -222,7 +222,7 @@ def test_ds_chartink_alerts_feed_the_short_list_and_never_back_a_long():
     sh = {"weak": False, "fno": set(), "chartink": {"QUIET": ["DS Opening range breakdown"]}}
     intraday.build(quotes, d, "intraday", at(9, 25), {}, {}, {}, {}, SIZING, shorts=sh)
     assert sh["recs"] == []                                          # the alert doesn't override the market filter
-    assert server._chartink_rescan("ishort", at(12, 0)) is None      # outside the 09:20-11:00 window: no rescan
+    assert server._chartink_rescan("ishort", at(14, 45)) is None     # after the 14:30 rolling cut-off: no rescan
     # evidence stays on its own side
     ctx = {"lists": {}, "alerts": {"X": {"CK DT breakout"}}, "short_alerts": {"X": {"CK DS breakdown"}},
            "short_lists": {}, "arms": {}, "regime_ok": 0.5}

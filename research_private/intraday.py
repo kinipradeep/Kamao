@@ -15,6 +15,11 @@
 
 One quote call per 500 stocks gives today's open/high/low/last price, volume and VWAP for the whole liquid
 universe; yesterday's daily candles (already stored) give prior highs, average volume, ATR and trend.
+  rolling    (every 10 min, 09:35-14:30) the same day-trade + short scan again, plus setups that suit later in the
+             day (pullback to VWAP in a trending stock, new high / low of the day). Picks are tagged with their
+             time slot (open < 11:00, midday < 13:00, afternoon) and each setup learns per slot ("hod_break@midday").
+             New picks are added to today's lists (earlier picks stay); only new ones get the AI review.
+
 Each pick gets the AI review and becomes a scored trade idea (intraday ideas are scored on the same day's
 candle, BTST on the next day's). Nothing is ordered automatically.
 """
@@ -116,6 +121,37 @@ BTST = {
     "breakout_today": ("20-day breakout today", lambda x: x["ltp"] > x["high20"] and x["rel_vol"] >= 1.5 and x["close_in_range"] >= 0.75,
                        "broke above its 20-day high ({high20:.2f}) today on {rel_vol:.1f}x volume"),
 }
+
+
+LATE = {
+    "vwap_pullback": ("Pullback to VWAP in an up-trend", lambda x: x["chg_pct"] >= 1 and x["ltp"] > x["vwap"]
+                      and x["ltp"] <= x["vwap"] * 1.005 and x["high"] > x["vwap"] * 1.01 and x["rel_vol"] >= 1.2,
+                      "up {chg_pct:+.1f}% and pulled back to VWAP ({vwap:.2f}) on {rel_vol:.1f}x volume"),
+    "hod_break": ("New high of the day", lambda x: x["ltp"] >= x["high"] * 0.998 and x["chg_pct"] >= 1
+                  and x["ltp"] > x["vwap"] and x["rel_vol"] >= 1.5,
+                  "making a new high of the day, up {chg_pct:+.1f}%, above VWAP, {rel_vol:.1f}x volume"),
+}
+LATE_SHORTS = {
+    "vwap_reject": ("Rejected at VWAP in a down-trend", lambda x: x["chg_pct"] <= -1 and x["ltp"] < x["vwap"]
+                    and x["ltp"] >= x["vwap"] * 0.995 and x["low"] < x["vwap"] * 0.99 and x["rel_vol"] >= 1.2,
+                    "down {chg_pct:+.1f}% and turned back at VWAP ({vwap:.2f}) on {rel_vol:.1f}x volume"),
+    "lod_break": ("New low of the day", lambda x: x["ltp"] <= x["low"] * 1.002 and x["chg_pct"] <= -1
+                  and x["ltp"] < x["vwap"] and x["rel_vol"] >= 1.5,
+                  "making a new low of the day, down {chg_pct:+.1f}%, below VWAP, {rel_vol:.1f}x volume"),
+}
+SLOTS = (("open", dt.time(11, 0)), ("midday", dt.time(13, 0)), ("afternoon", dt.time(23, 59)))
+ROLLING_END = dt.time(14, 30)
+ROLLING_TOP_N = int(os.getenv("ROLLING_TOP_N", "3"))
+
+
+def slot_of(t: dt.datetime | dt.time) -> str:
+    tt = t.astimezone(IST).time() if isinstance(t, dt.datetime) else t
+    return next(name for name, end in SLOTS if tt < end)
+
+
+def _slotted(hits: list[tuple[str, str]], slot: str) -> list[tuple[str, str]]:
+    """After the open, every setup learns separately per time slot: 'hod_break' at 12:10 -> 'hod_break@midday'."""
+    return hits if slot == "open" else [(f"{k}@{slot}", why) for k, why in hits]
 
 
 def _hits(x: dict, setups: dict) -> list[tuple[str, str]]:
@@ -259,7 +295,7 @@ def fno_symbols(kite=None) -> set[str]:
 
 def build_shorts(feats: list[dict], rs: pd.Series, sents: dict, events: dict, gov: dict, weights: dict,
                  sizing: tuple, fno: set[str] | None = None, top_n: int = SHORT_TOP_N,
-                 chartink: dict[str, list[str]] | None = None) -> list[dict]:
+                 chartink: dict[str, list[str]] | None = None, slot: str = "open", at: str = "") -> list[dict]:
     """chartink: {symbol: [scan names]} from today's "DS ..." alerts; each scan counts as a short setup (the
     weak-market, liquidity, circuit and results rules still apply)."""
     from .chartink import setup_key
@@ -274,9 +310,10 @@ def build_shorts(feats: list[dict], rs: pd.Series, sents: dict, events: dict, go
             continue                                    # results / board meeting / governance: gap risk both ways
         if x.get("upper_circuit") and x["ltp"] >= float(x["upper_circuit"]) * 0.97:
             continue
-        hits = _hits(x, SHORTS)
+        hits = _hits(x, SHORTS if slot == "open" else {**SHORTS, **LATE_SHORTS})
         for scan in (chartink or {}).get(sym, []):
             hits.append((setup_key(scan), f"Chartink alert: {scan}"))
+        hits = _slotted(hits, slot)
         if not hits:
             continue
         keys = [k for k, _ in hits]
@@ -288,8 +325,10 @@ def build_shorts(feats: list[dict], rs: pd.Series, sents: dict, events: dict, go
         facts = scanner.clean({k: x[k] for k in ("ltp", "open", "high", "low", "prev_close", "vwap", "chg_pct", "gap_pct",
                                                  "rel_vol", "close_in_range", "prev_high", "prev_low", "high20", "sma20",
                                                  "sma50", "atr_pct", "ret_3m", "value_cr")})
-        facts["side"] = "SELL"
+        facts.update(side="SELL", slot=slot, at=at)
         reasons = [why for _, why in hits] + [f"3-month weakness: bottom {max(1, round(rs[sym] * 100))}% of the scan"]
+        if slot != "open":
+            reasons.append(f"picked at {at} ({slot} slot)")
         out.append({"symbol": sym, "horizon": "ishort", "score": val, "close": x["ltp"], **pl, "qty": int(qty),
                     "p_up": None, "exp_pct": None, "sent": sents.get(sym), "setups": keys,
                     "reasons": reasons, "flags": flags, "facts": facts, "llm": {}})
@@ -351,7 +390,9 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
     shorts: for the day-trade scan, {"weak": bool, "fno": set} -> the short list is written into shorts["recs"]."""
     from .chartink import setup_key
     from .trading import size_position
-    setups = INTRADAY if mode == "intraday" else BTST
+    slot = slot_of(now) if mode == "intraday" else "open"
+    at = now.astimezone(IST).strftime("%H:%M")
+    setups = (INTRADAY if slot == "open" else {**INTRADAY, **LATE}) if mode == "intraday" else BTST
     frac = session_fraction(now)
     feats = []
     for q in quotes.to_dict("records"):
@@ -366,13 +407,14 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
     rs = pd.Series({x["symbol"]: x["ret_3m"] for x in feats}).rank(pct=True)
     if shorts is not None:
         shorts["recs"] = build_shorts(feats, rs, sents, events, gov, weights, sizing, shorts.get("fno"),
-                                      chartink=shorts.get("chartink")) if shorts.get("weak") else []
+                                      chartink=shorts.get("chartink"), slot=slot, at=at) if shorts.get("weak") else []
     equity, risk_pct, max_value, held = sizing
     out = []
     for x in feats:
         hits = _hits(x, setups)
         for scan in (chartink or {}).get(x["symbol"], []):
             hits.append((setup_key(scan), f"Chartink alert: {scan}"))
+        hits = _slotted(hits, slot)
         if not hits:
             continue
         keys = [k for k, _ in hits]
@@ -390,6 +432,10 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
                                                  "rel_vol", "close_in_range", "prev_high", "high20", "sma20", "sma50",
                                                  "atr_pct", "ret_3m", "value_cr")})
         reasons = [why for _, why in hits] + [f"3-month strength: top {max(1, round((1 - rs[x['symbol']]) * 100))}% of the scan"]
+        if mode == "intraday":
+            facts.update(slot=slot, at=at)
+            if slot != "open":
+                reasons.append(f"picked at {at} ({slot} slot)")
         out.append({"symbol": x["symbol"], "horizon": mode, "score": val, "close": x["ltp"], **pl, "qty": int(qty),
                     "p_up": None, "exp_pct": None, "sent": sents.get(x["symbol"]), "setups": keys,
                     "reasons": reasons, "flags": flags, "facts": facts, "llm": {}})
@@ -397,8 +443,11 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
 
 
 def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = True,
-        quotes: pd.DataFrame | None = None, daily: dict | None = None, weak_market: bool | None = None) -> dict:
-    """mode: 'intraday' (09:25) or 'btst' (15:00)."""
+        quotes: pd.DataFrame | None = None, daily: dict | None = None, weak_market: bool | None = None,
+        rolling: bool = False) -> dict:
+    """mode: 'intraday' (09:25; rolling=True every 10 minutes after that) or 'btst' (15:00).
+    Day-trade runs after the first one of the day ADD new stocks to today's lists (earlier picks, positions and
+    decisions keep their rows); a rolling run adds at most ROLLING_TOP_N new longs and shorts."""
     assert mode in ("intraday", "btst")
     now = now or dt.datetime.now(dt.timezone.utc)
     t = now.astimezone(IST)
@@ -434,6 +483,8 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
         sizing = _admin_sizing()
     except Exception:
         sizing = (0.0, 1.0, 1e9, set())
+    if rolling and t.time() > ROLLING_END:
+        raise MarketClosed("rolling scans stop at 14:30 (too little time left before the 15:15 exit)")
     sh = None
     if mode == "intraday":
         weak, why = market_weak(kite, today=t.date()) if weak_market is None else (weak_market, "given")
@@ -441,11 +492,19 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
     recs = build(quotes, daily, mode, now, recommend.sentiment_map(), recommend.upcoming_events(days=1 if mode == "intraday" else 2),
                  recommend.governance_flags(), bot.arm_weights(), sizing, chartink=ck, shorts=sh)
     shorts = (sh or {}).get("recs", [])
+    merge = mode == "intraday"
+    if merge:                                          # keep today's earlier picks; only new stocks are added
+        have = recommend.today_symbols(t.date(), ("intraday", "ishort"))
+        cap = ROLLING_TOP_N if rolling else TOP_N
+        recs = [r for r in recs if r["symbol"] not in have][:cap]
+        shorts = [r for r in shorts if r["symbol"] not in have and r["symbol"] not in {x["symbol"] for x in recs}]
+        shorts = shorts[:ROLLING_TOP_N if rolling else SHORT_TOP_N]
     if use_llm:
         ai_review(recs, mode, now)
         ai_review(shorts, "ishort", now)
-    recommend.save(t.date(), {mode: recs, **({"ishort": shorts} if sh is not None else {})})
-    out = {"mode": mode, "at": t.strftime("%H:%M"), "scanned": len(quotes), "picks": [r["symbol"] for r in recs],
+    recommend.save(t.date(), {mode: recs, **({"ishort": shorts} if sh is not None else {})}, merge=merge)
+    out = {"mode": mode, "at": t.strftime("%H:%M"), "slot": slot_of(t), "scanned": len(quotes),
+           "picks": [r["symbol"] for r in recs],
            "chartink": sorted(ck)}
     if sh is not None:
         out["shorts"] = [r["symbol"] for r in shorts]

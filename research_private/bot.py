@@ -144,7 +144,34 @@ def is_short(idea) -> bool:
     return idea.stop > idea.entry
 
 
-def simulate(idea: TradeIdea, px: pd.DataFrame) -> tuple[str, float, dt.date] | None:
+def simulate_bars(idea, bars: pd.DataFrame) -> tuple[str, float, dt.date] | None:
+    """A same-day idea scored on intraday bars that START at or after the pick time (nothing it couldn't know):
+    stop first if a bar touches both, out at the 15:15 bar's close."""
+    b = bars.copy()
+    b["date"] = pd.to_datetime(b["date"])
+    if b.date.dt.tz is not None:
+        b["date"] = b.date.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+    h, m = (int(x) for x in str(idea.made_at).split(":"))
+    b = b[(b.date.dt.date == idea.made_on) & (b.date.dt.time >= dt.time(h, m))].sort_values("date")
+    if b.empty or b.date.iat[-1].time() < dt.time(15, 15):
+        return None                                     # the day isn't complete in the data yet
+    short = is_short(idea)
+    for r in b.itertuples(index=False):
+        if (r.high >= idea.stop) if short else (r.low <= idea.stop):
+            return "stop", (1 - idea.stop / idea.entry) if short else (idea.stop / idea.entry - 1), idea.made_on
+        if (r.low <= idea.target) if short else (r.high >= idea.target):
+            return "target", (1 - idea.target / idea.entry) if short else (idea.target / idea.entry - 1), idea.made_on
+        if r.date.time() >= dt.time(15, 15):
+            c = float(r.close)
+            return "time", (1 - c / idea.entry) if short else (c / idea.entry - 1), idea.made_on
+    return None
+
+
+def simulate(idea: TradeIdea, px: pd.DataFrame, bars: pd.DataFrame | None = None) -> tuple[str, float, dt.date] | None:
+    if idea.horizon == 0 and getattr(idea, "made_at", None) and bars is not None and len(bars):
+        got = simulate_bars(idea, bars)
+        if got:
+            return got
     d = px.sort_values("date")
     if is_short(idea):                                  # intraday short: same day, stop counts first, out at the close
         same = d[pd.to_datetime(d.date).dt.date == idea.made_on]
@@ -178,7 +205,7 @@ def simulate(idea: TradeIdea, px: pd.DataFrame) -> tuple[str, float, dt.date] | 
     return None
 
 
-def outcomes(prices: dict[str, pd.DataFrame]) -> list[int]:
+def outcomes(prices: dict[str, pd.DataFrame], bars: dict[str, pd.DataFrame] | None = None) -> list[int]:
     """Close every matured idea, taken or not. Returns ids closed now."""
     init_db()
     closed = []
@@ -187,7 +214,7 @@ def outcomes(prices: dict[str, pd.DataFrame]) -> list[int]:
             px = prices.get(i.symbol)
             if px is None:
                 continue
-            res = simulate(i, px)
+            res = simulate(i, px, (bars or {}).get(i.symbol))
             if not res:
                 continue
             i.outcome, i.ret, i.closed_on = res

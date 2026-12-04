@@ -298,9 +298,10 @@ def training_rows(group: str, limit: int | None = 3000, feats: bool = True) -> l
         won = int(idea.r_multiple - cost_r(group, idea.entry, idea.stop) > 0)
         f = None
         if feats:
-            key = (rec.run_on, rec.horizon)
+            cutoff = _hit_time((rec.facts or {}).get("at")) or DECIDE_AT[rec.horizon]   # rolling picks: their own time
+            key = (rec.run_on, rec.horizon, cutoff)
             if key not in ctxs:
-                ctxs[key] = context(rec.run_on, DECIDE_AT[rec.horizon], arms=arms_as_of(rec.run_on, closed))
+                ctxs[key] = context(rec.run_on, cutoff, arms=arms_as_of(rec.run_on, closed))
             f = gather(rec, ctxs[key]).feats
         out.append((f, won, rec.run_on))
     return out
