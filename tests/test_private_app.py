@@ -611,7 +611,8 @@ def test_recommendations_page_run_and_paste(people, fake, monkeypatch):
     page = admin.get("/recommendations").text
     assert "BREAKER" in html.unescape(page) and "Trade this plan" in page and "Clean base breakout." in page
     assert "price=210.0&stop=200.0&target=230.0" in page and "event risk" in page
-    assert "Recommendations</b></a>" in admin.get("/").text
+    assert '<a href="/recommendations" class="on">Recommendations</a>' in page        # menu marks the current page
+    assert '<summary class="on">Research</summary>' in page
     # admin-only actions: run now (background) and paste a Chartink list
     started = []
     monkeypatch.setattr(server, "_run_scan", lambda mode="swing": started.append(mode))
@@ -822,3 +823,15 @@ def test_dhan_link_login_guard_and_pages(people, fake, monkeypatch):
         assert not s.get(DhanAccount, aid).trading_enabled
         s.query(DhanAccount).filter_by(id=aid).delete()
         s.commit()
+def test_menu_groups_pages_by_role(people, fake):
+    """Compact menus: Trade / Research / Autopilot plus an account menu; family members see only what they may use."""
+    from research_private.kite import server
+    server._tries.clear()
+    admin, _ = _admin_client(server.app)
+    home = admin.get("/").text
+    for label in ("Trade", "Research", "Autopilot"):
+        assert f">{label}</summary>" in home
+    for href in ("/trade", "/orders", "/recommendations", "/ideas", "/review", "/research", "/screeners", "/captures",
+                 "/autopilot", "/learning", "/admin", "/password"):
+        assert f'href="{href}"' in home
+    assert home.count("<details") == 4 and 'action="/logout"' in home

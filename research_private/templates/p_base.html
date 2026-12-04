@@ -3,6 +3,15 @@
 body{font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:#14202b;background:#fafbfc}
 header{background:#14202b;color:#fff;padding:10px 18px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 header a{color:#cfe7dd;text-decoration:none}header b{color:#fff}.sp{margin-left:auto}
+header{gap:6px}header nav{display:flex;gap:4px;flex-wrap:wrap}.brand{color:#fff!important;font-weight:700;margin-right:10px}
+.menu{position:relative}.menu summary{list-style:none;cursor:pointer;color:#cfe7dd;padding:4px 10px;border-radius:6px}
+.menu summary::-webkit-details-marker{display:none}.menu summary::after{content:" \25BE";font-size:11px}
+.menu[open] summary,.menu summary:hover,.menu summary.on{background:#22323f;color:#fff}
+.menu>div{position:absolute;z-index:20;top:32px;left:0;min-width:190px;background:#fff;border:1px solid #e3e8ec;border-radius:8px;
+box-shadow:0 6px 20px rgba(20,32,43,.15);padding:6px;display:flex;flex-direction:column}.menu.sp>div{left:auto;right:0}
+.menu>div a,.menu>div .link{color:#14202b;padding:7px 10px;border-radius:6px;text-align:left}.menu>div a:hover,.menu>div .link:hover{background:#eef3f6}
+.menu>div a.on{background:#e7f3ee;color:#0b6e4f;font-weight:600}.menu>div .muted{padding:4px 10px}
+@media (max-width:640px){.menu>div{position:static;box-shadow:none}}
 main{max-width:1100px;margin:0 auto;padding:18px}.card{background:#fff;border:1px solid #e3e8ec;border-radius:10px;padding:16px;margin:12px 0}
 table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:6px 8px;border-bottom:1px solid #e3e8ec;text-align:right;vertical-align:top}
 td:first-child,th:first-child{text-align:left}th{font-size:12px;text-transform:uppercase;color:#5b6b78}
@@ -14,11 +23,17 @@ label{display:block;margin:8px 0}.row{display:grid;grid-template-columns:repeat(
 .btn.red{background:#a12a2a}.btn.ghost{background:#e7f3ee;color:#0b6e4f}.link{background:none;border:0;color:#cfe7dd;cursor:pointer;font:inherit}
 .big{font-size:22px;font-weight:700}code{font-size:13px}.narrow{max-width:420px;margin:30px auto}
 </style></head><body>
-{% if me %}<header><b>Kamao private</b>{% if me.role == 'breakglass' %}<a href="/breakglass">Break-glass</a>{% else %}<a href="/">Home</a><a href="/trade">Trade</a><a href="/orders">Orders</a>
-{% if me.role == 'admin' or research %}<a href="/recommendations"><b>Recommendations</b></a><a href="/review">Review holdings</a><a href="/ideas">Ideas</a><a href="/research">Forecasts</a>{% endif %}
-{% if me.role == 'admin' %}<a href="/autopilot"><b>Autopilot</b></a><a href="/screeners">Screeners</a><a href="/learning">Learning</a>{% endif %}
-{% if me.role == 'admin' %}<a href="/captures">Daily capture</a><a href="/admin">Family &amp; limits</a>{% endif %}{% endif %}
-<span class="sp">{{ me.display_name or me.username }} ({{ me.role }})</span>
-<a href="/password">Password</a><form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form></header>{% endif %}
+{% if me %}{% set path = request.url.path if request is defined else '' %}{% set admin = me.role == 'admin' %}{% set res = admin or research %}
+{% macro item(href, label) %}<a href="{{ href }}"{% if path == href %} class="on"{% endif %}>{{ label }}</a>{% endmacro %}
+{% macro group(label, links) %}{% set here = path in links|map(attribute=0)|list %}<details class="menu"><summary{% if here %} class="on"{% endif %}>{{ label }}</summary><div>{% for href, text in links %}{{ item(href, text) }}{% endfor %}</div></details>{% endmacro %}
+<header><a href="/" class="brand">Kamao</a>{% if me.role == 'breakglass' %}<a href="/breakglass">Break-glass</a>{% else %}<nav>
+{{ group("Trade", [("/trade", "Place order"), ("/orders", "Orders"), ("/", "Holdings")]) }}
+{% if res %}{{ group("Research", [("/recommendations", "Recommendations"), ("/ideas", "Ideas"), ("/review", "Review holdings"), ("/research", "Forecasts")] + ([("/screeners", "Screeners"), ("/captures", "Daily capture")] if admin else [])) }}{% endif %}
+{% if admin %}{{ group("Autopilot", [("/autopilot", "Autopilot"), ("/learning", "Learning")]) }}{% endif %}
+</nav>{% endif %}
+<details class="menu sp"><summary>{{ me.display_name or me.username }}</summary><div>
+{% if admin %}{{ item("/admin", "Family & limits") }}{% endif %}{{ item("/password", "Password") }}
+<form method="post" action="/logout"><input type="hidden" name="token" value="{{ csrf }}"><button class="link">Sign out</button></form>
+<span class="muted">{{ me.role }}</span></div></details></header>{% endif %}
 <main>{% block body %}{% endblock %}
 <p class="muted">Personal use only. Each person's Zerodha data is their own; nothing here is shared or published. Forecasts are probabilities from models, not advice.</p></main></body></html>
