@@ -34,9 +34,15 @@ def round_trip(buy_value: float, sell_value: float, product: str = "CNC") -> flo
 
 
 def net_return(entry: float, exit_: float, qty: int = 0, product: str = "CNC", value: float = 10_000.0,
-               slippage: float = SLIPPAGE) -> float:
+               slippage: float = SLIPPAGE, side: str = "BUY") -> float:
     """Return on capital after slippage and charges. With qty=0 a position of `value` rupees is assumed
-    (the lab), so fixed costs like the DP charge are realistic for a small account."""
+    (the lab), so fixed costs like the DP charge are realistic for a small account. side="SELL" is an
+    intraday short: sold at entry, bought back at exit."""
+    if side == "SELL":
+        sell_px, buy_px = entry * (1 - slippage), exit_ * (1 + slippage)
+        q = qty or max(1, int(value // entry))
+        buy, sell = buy_px * q, sell_px * q
+        return (sell - buy - round_trip(buy, sell, product)) / (entry * q)
     buy_px, sell_px = entry * (1 + slippage), exit_ * (1 - slippage)
     q = qty or max(1, int(value // buy_px))
     buy, sell = buy_px * q, sell_px * q

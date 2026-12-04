@@ -7,6 +7,13 @@ Where trades come from
   btst      the 15:00 buy-today-sell-tomorrow list, entered 15:00-15:20, sold next morning 09:20-09:40
   momentum  first trading day of the month after 09:30: top stocks by 6-month strength (skipping the last
             month) above their 200-day average; held until they drop out of the top 20
+  intraday_short  the 09:25 day-trade SHORT list (only made on weak days), entered 09:25-10:30 by selling first
+            (MIS), bought back by 15:15. Shorts have their own limits on top of the pot's: paper and live
+            switches (live is a separate opt-in), risk per short (default 0.25% of the pot, never above the
+            pot's risk per trade), max open shorts (1), all open shorts <= short_exposure_pct of the pot (20%),
+            and a shorts-only daily stop (1% of the pot). The account must allow short selling and each short
+            stays under its max short order value (trading.py). Live shorts also need their own lab strategy
+            (intraday_orb_short) to pass. A stop-loss BUY order goes in as soon as the short fills.
 Filters: list score >= 45, no AI "avoid", no results/board meeting due, not at the upper circuit, one position
 per stock, per-style and overall position caps, entries start no earlier than 09:25 (the opening minutes
 belong to faster players), stops nudged below obvious round numbers.
@@ -47,13 +54,16 @@ from .kite.store import AutoPosition, AutoState, KiteAccount, PrivateUser, Recom
 
 log = logging.getLogger("autopilot")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
-STYLE_CAP = {"swing": 2, "intraday": 2, "btst": 2, "momentum": 3}
+STYLE_CAP = {"swing": 2, "intraday": 2, "btst": 2, "momentum": 3, "intraday_short": 1}
+LONG_STYLES = ("swing", "momentum", "intraday", "btst")              # chosen with the style boxes
+SHORT = "intraday_short"                                              # switched by the shorts settings
 LADDER = [0.10, 0.25, 0.50, 1.00]
 WINDOWS = {"swing": (dt.time(9, 25), dt.time(10, 0)), "intraday": (dt.time(9, 25), dt.time(10, 30)),
-           "btst": (dt.time(15, 0), dt.time(15, 20)), "momentum": (dt.time(9, 30), dt.time(11, 0))}
-LIST_FOR = {"swing": "short", "intraday": "intraday", "btst": "btst"}
+           "btst": (dt.time(15, 0), dt.time(15, 20)), "momentum": (dt.time(9, 30), dt.time(11, 0)),
+           SHORT: (dt.time(9, 25), dt.time(10, 30))}
+LIST_FOR = {"swing": "short", "intraday": "intraday", "btst": "btst", SHORT: "ishort"}
 LAB_FOR = {"swing": ("swing_breakout", "swing_pullback"), "intraday": ("intraday_orb",), "btst": ("btst_strong_close",),
-           "momentum": ("momentum_6m",)}
+           "momentum": ("momentum_6m",), SHORT: ("intraday_orb_short",)}
 LIVE = {"live": "zerodha", "dhan": "dhan"}             # real-money modes -> broker
 POT_MODES = {"zerodha": ("paper", "live"), "dhan": ("dhan",)}
 MIN_SCORE = 45.0                                       # the decision engine does the real filtering
@@ -136,22 +146,40 @@ def realized(mode: str, since: dt.date | None = None) -> float:
         return float(s.scalar(q) or 0.0)
 
 
-def unrealized(mode: str, ltp: dict[str, float]) -> float:
+def _short(p) -> bool:
+    return (getattr(p, "side", None) or "BUY") == "SELL"
+
+
+def _pnl(p, price: float) -> tuple[float, float]:
+    """(gross, charges) for closing p at price; a short sold at entry and buys back at price."""
+    if _short(p):
+        return (p.entry - price) * p.qty, costs.round_trip(price * p.qty, p.entry * p.qty, p.product)
+    return (price - p.entry) * p.qty, costs.round_trip(p.entry * p.qty, price * p.qty, p.product)
+
+
+def unrealized(mode: str, ltp: dict[str, float], shorts_only: bool = False) -> float:
     total = 0.0
     for p in positions(mode, ("open",)):
         px = ltp.get(p.symbol)
-        if px:
-            total += (px - p.entry) * p.qty - costs.round_trip(p.entry * p.qty, px * p.qty, p.product)
+        if px and (_short(p) or not shorts_only):
+            g, ch = _pnl(p, px)
+            total += g - ch
     return total
 
 
-def exposure(mode: str) -> float:
-    return sum(p.entry * p.qty for p in positions(mode))
+def short_realized(mode: str, since: dt.date) -> float:
+    with Session() as s:
+        return float(s.scalar(select(func.coalesce(func.sum(AutoPosition.pnl), 0.0)).where(
+            AutoPosition.mode == mode, AutoPosition.status == "closed", AutoPosition.side == "SELL",
+            AutoPosition.closed_at >= dt.datetime.combine(since, dt.time(), IST))) or 0.0)
+
+
+def exposure(mode: str, shorts_only: bool = False) -> float:
+    return sum(p.entry * p.qty for p in positions(mode) if _short(p) or not shorts_only)
 
 
 def _close(p: AutoPosition, price: float, reason: str, now: dt.datetime, s) -> None:
-    gross = (price - p.entry) * p.qty
-    ch = costs.round_trip(p.entry * p.qty, price * p.qty, p.product)
+    gross, ch = _pnl(p, price)
     p.status, p.exit_price, p.exit_reason, p.closed_at = "closed", round(price, 2), reason, now
     p.gross_pnl, p.charges, p.pnl = round(gross, 2), round(ch, 2), round(gross - ch, 2)
 
@@ -212,10 +240,14 @@ class Candidate:
     ev: float | None = None                            # expected value in R
     kelly: float | None = None                         # full-Kelly fraction on p (sizing uses a quarter)
     why: str | None = None
+    side: str = "BUY"                                  # SELL = intraday short
 
 
 def size(st: AutoState, mode: str, c: Candidate, regime_f: float) -> int:
+    short = c.side == "SELL"
     risk_pct = st.risk_per_trade_pct
+    if short:                                          # the shorts' own limit, never above the pot's
+        risk_pct = min(risk_pct, st.short_risk_pct)
     if c.kelly is not None:                            # decision engine: quarter-Kelly on this trade's P(win)
         if c.kelly <= 0:
             return 0
@@ -225,16 +257,18 @@ def size(st: AutoState, mode: str, c: Candidate, regime_f: float) -> int:
         if k <= 0:
             return 0                                   # this style has been losing: no new trades until it recovers
         risk_pct = min(risk_pct, max(0.1, 0.25 * k * 100))
-    if c.style != "momentum":
+    if c.style != "momentum" and not short:            # a weak market is when shorts are allowed at all
         risk_pct *= regime_f
     risk_amount = st.pot * risk_pct / 100
-    per_share = c.entry - c.stop
+    per_share = (c.stop - c.entry) if short else (c.entry - c.stop)
     if per_share <= 0:
         return 0
     qty = math.floor(risk_amount / per_share)
     capital = st.pot if mode == "paper" else st.pot * st.live_fraction
     room = capital - exposure(mode)
     cap_value = min(st.pot * st.max_per_stock_pct / 100, room)
+    if short:
+        cap_value = min(cap_value, st.pot * st.short_exposure_pct / 100 - exposure(mode, shorts_only=True))
     if c.style == "momentum":                          # equal-weight slices instead of risk sizing
         qty = math.floor(min(capital / STYLE_CAP["momentum"], cap_value) / c.entry)
     return max(0, min(qty, math.floor(cap_value / c.entry)))
@@ -251,6 +285,10 @@ def from_lists(style: str, today: dt.date) -> list[Candidate]:
         if r.score < MIN_SCORE or any(v.get("verdict") == "avoid" for v in (r.llm or {}).values()):
             continue
         if any(("event risk" in f) or ("upper circuit" in f) for f in r.flags or []):
+            continue
+        if r.stop > r.entry:                           # short: stop above; no round-number nudge (it's for longs)
+            out.append(Candidate(style, (r.setups or [style])[0], r.symbol, r.entry, round(r.stop, 2), r.target,
+                                 r.hold_days, r.score, r.id, side="SELL"))
             continue
         out.append(Candidate(style, (r.setups or [style])[0], r.symbol, r.entry, nudge_stop(r.stop), r.target,
                              r.hold_days, r.score, r.id))
@@ -338,6 +376,8 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
     report["regime"] = why
     cands: list[Candidate] = []
     styles = set(st.styles or []) | (set(dst.styles or []) if dst and dlive_ok else set())
+    if st.shorts_paper or st.shorts_live or (dst and dlive_ok and dst.shorts_live):
+        styles.add(SHORT)
     for style in styles:
         start, end = WINDOWS[style]
         if not (start <= t <= end):
@@ -362,7 +402,7 @@ def cycle(now: dt.datetime | None = None, kite=None, quotes: dict[str, float] | 
         for mode, pst, client, ok in targets:
             if not (v.take or (mode == "paper" and v.explore)):
                 continue
-            if c.style not in (pst.styles or []):
+            if not style_on(pst, mode, c.style):
                 continue
             r = _enter(mode, pst, c, now, quotes, client, rf, ok)
             if r:
@@ -427,6 +467,22 @@ def _ltp(kite, symbols) -> dict[str, float]:
     return {k.split(":", 1)[1]: float(v["last_price"]) for k, v in got.items()}
 
 
+def style_on(st: AutoState, mode: str, style: str) -> bool:
+    if style == SHORT:
+        return bool(st.shorts_live if mode in LIVE else st.shorts_paper)
+    return style in (st.styles or [])
+
+
+def shorts_blocked(st: AutoState, mode: str, today: dt.date, quotes: dict[str, float]) -> str | None:
+    """The shorts' own limits: max open shorts and the shorts-only daily stop."""
+    if sum(_short(p) for p in positions(mode)) >= st.max_shorts:
+        return f"already {st.max_shorts} open short(s)"
+    loss = short_realized(mode, today) + unrealized(mode, quotes, shorts_only=True)
+    if loss <= -st.pot * st.short_daily_loss_pct / 100:
+        return f"shorts' daily loss limit hit (₹{loss:,.0f})"
+    return None
+
+
 def _live_allowed(st: AutoState) -> bool:
     from .trading import orders_allowed
     return bool(st.live_on and not st.live_killed and orders_allowed(st.broker or "zerodha") and st.account_id)
@@ -463,24 +519,36 @@ def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | Non
     ltp = quotes.get(c.symbol)
     if not ltp:
         return None
-    if c.style != "momentum" and ltp > c.entry * 1.01:     # ran away from the planned entry: don't chase
-        return None
-    entry = ltp
-    stop = min(c.stop, entry * 0.995)
+    short = c.side == "SELL"
+    if short:
+        if c.style != SHORT or shorts_blocked(st, mode, today, quotes):
+            return None
+        if ltp < c.entry * 0.99:                            # already fell away from the plan: don't chase down
+            return None
+        entry = ltp
+        stop = max(c.stop, entry * 1.005)
+    else:
+        if c.style != "momentum" and ltp > c.entry * 1.01:  # ran away from the planned entry: don't chase
+            return None
+        entry = ltp
+        stop = min(c.stop, entry * 0.995)
     cand = Candidate(**{**c.__dict__, "entry": entry, "stop": stop})
     qty = size(st, mode, cand, rf)
     if qty < 1:
         return None
-    product = "MIS" if c.style == "intraday" else "CNC"
-    exit_by = today if c.style == "intraday" else _add_trading_days(today, 1 if c.style == "btst" else
+    product = "MIS" if c.style in ("intraday", SHORT) else "CNC"
+    exit_by = today if product == "MIS" else _add_trading_days(today, 1 if c.style == "btst" else
                                                                       (31 if c.style == "momentum" else max(c.hold_days, 1)))
+    slip = (1 - costs.SLIPPAGE) if short else (1 + costs.SLIPPAGE)
     pos = AutoPosition(mode=mode, style=c.style, strategy=c.strategy, symbol=c.symbol, product=product, qty=qty,
-                       entry=round(entry * (1 + costs.SLIPPAGE) if mode == "paper" else entry, 2), stop=round(stop, 2),
+                       side="SELL" if short else "BUY",
+                       entry=round(entry * slip if mode == "paper" else entry, 2), stop=round(stop, 2),
                        target=round(c.target, 2) if c.target else None, opened_on=today, opened_at=now,
                        exit_by=exit_by, status="open" if mode == "paper" else "pending", reco_id=c.reco_id)
     if mode in LIVE:
         from .trading import Ticket, TradeRefused, auto_place
-        t = Ticket(symbol=c.symbol, side="BUY", qty=qty, order_type="LIMIT", price=round(entry * (1 + ENTRY_SLIP), 1),
+        px = entry * (1 - ENTRY_SLIP) if short else entry * (1 + ENTRY_SLIP)
+        t = Ticket(symbol=c.symbol, side=pos.side, qty=qty, order_type="LIMIT", price=round(px, 1),
                    product=product, stop_loss=pos.stop, target=pos.target, source=f"autopilot:{c.style}")
         try:
             pos.order_id = auto_place(st.account_id, _owner(st), t, kite, now, broker=LIVE[mode])
@@ -490,7 +558,8 @@ def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | Non
     with Session() as s:
         s.add(pos)
         s.commit()
-    return {"mode": mode, "symbol": c.symbol, "style": c.style, "qty": qty, "entry": pos.entry, "stop": pos.stop}
+    return {"mode": mode, "symbol": c.symbol, "style": c.style, "side": pos.side, "qty": qty, "entry": pos.entry,
+            "stop": pos.stop}
 
 
 def _manage(mode, st, now, quotes, kite) -> list[dict]:
@@ -511,11 +580,14 @@ def _manage(mode, st, now, quotes, kite) -> list[dict]:
                     continue
             if ltp is None:
                 continue
-            if ltp <= p.stop and mode == "paper":
-                reason, price = "stop", min(ltp, p.stop)
-            elif p.target and ltp >= p.target and (mode == "paper" or p.product == "MIS"):
+            short = _short(p)
+            hit_stop = ltp >= p.stop if short else ltp <= p.stop
+            hit_target = bool(p.target) and (ltp <= p.target if short else ltp >= p.target)
+            if hit_stop and mode == "paper":
+                reason, price = "stop", max(ltp, p.stop) if short else min(ltp, p.stop)
+            elif hit_target and (mode == "paper" or p.product == "MIS"):
                 reason, price = "target", ltp
-            elif p.style == "intraday" and t >= dt.time(15, 15):
+            elif p.product == "MIS" and t >= dt.time(15, 15):
                 reason, price = "time", ltp
             elif p.style == "btst" and today >= p.exit_by and t >= dt.time(9, 20):
                 reason, price = "time", ltp
@@ -524,13 +596,13 @@ def _manage(mode, st, now, quotes, kite) -> list[dict]:
             if not reason:
                 continue
             if mode == "paper":
-                _close(p, price * (1 - costs.SLIPPAGE), reason, now, s)
+                _close(p, price * ((1 + costs.SLIPPAGE) if short else (1 - costs.SLIPPAGE)), reason, now, s)
             else:
                 from .trading import TradeRefused, auto_exit
                 try:
                     p.note = "exit order " + auto_exit(st.account_id, _owner(st), kite, p.symbol, p.qty, p.product,
                                                        p.stop_ref, price=None, source=f"autopilot:{p.style}",
-                                                       broker=LIVE[mode])
+                                                       broker=LIVE[mode], side=p.side or "BUY")
                 except TradeRefused as e:
                     p.note = str(e)[:300]
                     continue
@@ -554,7 +626,7 @@ def _check_fill(p: AutoPosition, st, kite, now, s) -> None:
     if status == "COMPLETE":
         p.status, p.entry = "open", float(last.get("average_price") or p.entry)
         from .trading import Ticket, auto_protect
-        t = Ticket(symbol=p.symbol, side="BUY", qty=p.qty, price=p.entry, product=p.product, stop_loss=p.stop,
+        t = Ticket(symbol=p.symbol, side=p.side or "BUY", qty=p.qty, price=p.entry, product=p.product, stop_loss=p.stop,
                    target=p.target, source=f"autopilot:{p.style}")
         res = auto_protect(st.account_id, _owner(st), kite, t, broker=LIVE.get(p.mode, "zerodha"))
         p.stop_ref = str(res.get("gtt") or res.get("sl_order") or "") or None

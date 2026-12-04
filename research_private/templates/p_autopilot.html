@@ -1,4 +1,14 @@
-{% extends "p_base.html" %}{% block body %}{% set st = a.state %}
+{% extends "p_base.html" %}
+{% macro shorts_fields(x, broker) %}<fieldset style="margin:10px 0;border:1px solid #ddd;padding:8px 12px"><legend><b>Intraday shorts</b> <span class="muted">(sell first, buy back by 15:15; weak days only)</span></legend><div class="row">
+<label>Risk per short (% of pot)<input name="short_risk" type="number" step="0.05" value="{{ x.short_risk_pct }}"></label>
+<label>Max open shorts<input name="max_shorts" type="number" min="0" max="3" value="{{ x.max_shorts }}"></label>
+<label>All shorts at most (% of pot)<input name="short_exposure" type="number" step="5" value="{{ x.short_exposure_pct }}"></label>
+<label>Shorts' daily loss stop (% of pot)<input name="short_daily" type="number" step="0.25" value="{{ x.short_daily_loss_pct }}"></label></div>
+{% if broker == 'zerodha' %}<label><input type="checkbox" name="shorts_paper" value="yes" style="width:auto" {{ 'checked' if x.shorts_paper }}> Paper shorts on</label>{% endif %}
+<label><input type="checkbox" name="shorts_live" value="yes" style="width:auto" {{ 'checked' if x.shorts_live }}> <b>Real-money shorts</b> (also needs live trading on, the short strategy passing the lab, and "Allow short selling" on the account)</label>
+{% if not x.shorts_live %}<label><input type="checkbox" name="understand_shorts" value="yes" style="width:auto"> I understand a short can lose more than planned if the stock jumps or hits its upper circuit.</label>{% endif %}
+<p class="muted">Risk per short is capped by the pot's risk per trade. Shorts also count toward the pot's open positions, daily stop and drawdown stop.</p></fieldset>{% endmacro %}
+{% block body %}{% set st = a.state %}
 <div class="card"><h2 style="margin:0">Autopilot</h2>
 <p class="muted">Trades a fixed pot by itself, in paper (always) and, if you switch it on, with real money on your own Zerodha account. Real orders only use {{ '%.0f'|format(st.live_fraction * 100) }}% of the pot to start, and only for styles whose backtest showed an edge after costs. Every entry gets a stop at the exchange. Nothing here is a promise of profit: limits decide how much it can lose.</p>
 {% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
@@ -15,9 +25,9 @@
 </div></div>
 
 <div class="card"><h3>Open positions</h3><table><tr><th>Mode</th><th>Stock</th><th>Style</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit by</th><th>Status</th><th></th></tr>
-{% for mode in modes %}{% for p in a[mode].open %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }} <span class="muted">{{ p.product }}</span></td><td>{{ p.qty }}</td><td>{{ p.entry }}</td><td class="neg">{{ p.stop }}</td><td class="pos">{{ p.target or '—' }}</td><td>{{ p.exit_by.strftime('%d %b') }}</td><td>{{ p.status }}{% if p.note %} <span class="muted">{{ p.note }}</span>{% endif %}</td>
+{% for mode in modes %}{% for p in a[mode].open %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }} <span class="muted">{{ p.product }}{{ ' · short' if p.side == 'SELL' }}</span></td><td>{{ p.qty }}</td><td>{{ p.entry }}</td><td class="neg">{{ p.stop }}</td><td class="pos">{{ p.target or '—' }}</td><td>{{ p.exit_by.strftime('%d %b') }}</td><td>{{ p.status }}{% if p.note %} <span class="muted">{{ p.note }}</span>{% endif %}</td>
 <td><form method="post" action="/autopilot/close/{{ p.id }}" data-confirm="Close {{ p.symbol }} now?"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Close</button></form></td></tr>{% endfor %}{% endfor %}
-{% if not a.paper.open and not a.live.open and not (a.dstate and a.dhan.open) %}<tr><td colspan="10" class="muted">None. Entries happen in each style's window: swing 09:25–10:00, day trade 09:25–10:30, BTST 15:00–15:20, momentum on the first trading day of the month.</td></tr>{% endif %}</table></div>
+{% if not a.paper.open and not a.live.open and not (a.dstate and a.dhan.open) %}<tr><td colspan="10" class="muted">None. Entries happen in each style's window: swing 09:25–10:00, day trade 09:25–10:30, BTST 15:00–15:20, intraday shorts 09:25–10:30 (weak days only), momentum on the first trading day of the month.</td></tr>{% endif %}</table></div>
 
 <div class="card"><h3>Decisions today <span class="muted">(every candidate weighed on all the evidence; best expected value first)</span></h3>
 <table><tr><th>Stock</th><th>Style</th><th>P(win)</th><th>Break-even</th><th>EV (R)</th><th>Decision</th><th>Why</th></tr>
@@ -26,7 +36,7 @@
 <td style="text-align:left">{{ d.reason }}{% for n in d.evidence.get('notes', []) %}<br><span class="muted">{{ n }}</span>{% endfor %}</td></tr>
 {% else %}<tr><td colspan="7" class="muted">No candidates weighed yet today. Decisions appear in each style's entry window.</td></tr>{% endfor %}</table>
 <p class="muted">P(win) = chance the plan makes money after Zerodha charges. Real money needs P(win) at least 5 points above break-even and EV of +0.10 R or more; paper also takes trades with EV &ge; 0 so it keeps learning.
-Model: {% for g in ('swing', 'intraday', 'btst') %}{{ g }} {{ (dmodels.get(g) or {}).get('note', 'prior (no refit yet)') }}{{ ' · ' if not loop.last }}{% endfor %}.</p>
+Model: {% for g in ('swing', 'intraday', 'btst', 'ishort') %}{{ g }} {{ (dmodels.get(g) or {}).get('note', 'prior (no refit yet)') }}{{ ' · ' if not loop.last }}{% endfor %}.</p>
 {% if calib.n %}<h4>Calibration ({{ calib.n }} decided ideas closed)</h4><table><tr><th>Predicted P(win)</th><th>Ideas</th><th>Predicted</th><th>Actual</th><th>Avg net R</th></tr>
 {% for b in calib.buckets %}<tr><td>{{ b.range }}</td><td>{{ b.n }}</td><td>{{ '%.0f'|format(b.predicted * 100) }}%</td><td>{{ '%.0f'|format(b.actual * 100) }}%</td><td class="{{ 'pos' if b.avg_r > 0 else 'neg' }}">{{ '%+.2f'|format(b.avg_r) }}</td></tr>{% endfor %}
 {% for label, x in (('Taken', calib.taken), ('Skipped', calib.skipped)) if x %}<tr><td><b>{{ label }}</b></td><td>{{ x.n }}</td><td>{{ '%.0f'|format(x.predicted * 100) }}%</td><td>{{ '%.0f'|format(x.actual * 100) }}%</td><td class="{{ 'pos' if x.avg_r > 0 else 'neg' }}">{{ '%+.2f'|format(x.avg_r) }}</td></tr>{% endfor %}</table>
@@ -51,6 +61,7 @@ Model: {% for g in ('swing', 'intraday', 'btst') %}{{ g }} {{ (dmodels.get(g) or
 <label>Daily loss stop (% of pot)<input name="daily" type="number" step="0.5" value="{{ st.daily_loss_pct }}"></label>
 <label>Drawdown stop (% of pot)<input name="drawdown" type="number" step="1" value="{{ st.max_drawdown_pct }}"></label></div>
 <p>Styles: {% for x in styles %}<label style="display:inline-block;margin-right:14px"><input type="checkbox" name="styles" value="{{ x }}" style="width:auto" {{ 'checked' if x in st.styles }}> {{ {'swing': 'Swing', 'momentum': 'Monthly momentum', 'intraday': 'Day trade (MIS)', 'btst': 'Buy today, sell tomorrow'}[x] }}</label>{% endfor %}</p>
+{{ shorts_fields(st, 'zerodha') }}
 <label><input type="checkbox" name="paper_on" value="yes" style="width:auto" {{ 'checked' if st.paper_on }}> Paper trading on</label>
 <label><input type="checkbox" name="live_on" value="yes" style="width:auto" {{ 'checked' if st.live_on }} {{ 'disabled' if st.live_killed }}> <b>Live trading on</b> (real orders, {{ '%.0f'|format(st.live_fraction * 100) }}% of the pot = ₹{{ '{:,.0f}'.format(st.pot * st.live_fraction) }} at most)</label>
 {% if not st.live_on %}<label><input type="checkbox" name="understand" value="yes" style="width:auto"> I understand this places real orders on my Zerodha account within these limits, and losses are possible.</label>{% endif %}
@@ -70,12 +81,13 @@ Model: {% for g in ('swing', 'intraday', 'btst') %}{{ g }} {{ (dmodels.get(g) or
 <label>Daily loss stop (% of pot)<input name="daily" type="number" step="0.5" value="{{ d.daily_loss_pct }}"></label>
 <label>Drawdown stop (% of pot)<input name="drawdown" type="number" step="1" value="{{ d.max_drawdown_pct }}"></label></div>
 <p>Styles: {% for x in styles %}<label style="display:inline-block;margin-right:14px"><input type="checkbox" name="styles" value="{{ x }}" style="width:auto" {{ 'checked' if x in d.styles }}> {{ {'swing': 'Swing', 'momentum': 'Monthly momentum', 'intraday': 'Day trade (MIS)', 'btst': 'Buy today, sell tomorrow'}[x] }}</label>{% endfor %}</p>
+{{ shorts_fields(d, 'dhan') }}
 <label><input type="checkbox" name="live_on" value="yes" style="width:auto" {{ 'checked' if d.live_on }} {{ 'disabled' if d.live_killed }}> <b>Dhan live trading on</b> (real orders, {{ '%.0f'|format(d.live_fraction * 100) }}% of this pot = ₹{{ '{:,.0f}'.format(d.pot * d.live_fraction) }} at most)</label>
 {% if not d.live_on %}<label><input type="checkbox" name="understand" value="yes" style="width:auto"> I understand this places real orders on my Dhan account within these limits, and losses are possible.</label>{% endif %}
 <button class="btn">Save Dhan pot</button></form>
 <p class="muted">Each trading day: log in to Zerodha (prices) and to Dhan (orders). A style trades on Dhan only once it has passed the lab, like Zerodha live. Stops are Dhan Forever orders (delivery) or SL orders (intraday).</p></div>{% endif %}
 <div class="card"><h3>Recent trades</h3><table><tr><th>Mode</th><th>Stock</th><th>Style</th><th>Opened</th><th>Entry</th><th>Exit</th><th>Why</th><th>Charges</th><th>P&amp;L</th></tr>
-{% for mode in modes|reverse %}{% for p in a[mode].recent %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }}</td><td>{{ p.opened_on.strftime('%d %b') }}</td><td>{{ p.entry }}</td><td>{{ p.exit_price }}</td><td>{{ p.exit_reason }}</td><td>₹{{ '%.0f'|format(p.charges or 0) }}</td><td class="{{ 'pos' if (p.pnl or 0) > 0 else 'neg' }}">₹{{ '{:,.0f}'.format(p.pnl or 0) }}</td></tr>{% endfor %}{% endfor %}
+{% for mode in modes|reverse %}{% for p in a[mode].recent %}<tr><td>{{ mode }}</td><td>{{ p.symbol }}</td><td>{{ p.style }}{{ ' (short)' if p.side == 'SELL' }}</td><td>{{ p.opened_on.strftime('%d %b') }}</td><td>{{ p.entry }}</td><td>{{ p.exit_price }}</td><td>{{ p.exit_reason }}</td><td>₹{{ '%.0f'|format(p.charges or 0) }}</td><td class="{{ 'pos' if (p.pnl or 0) > 0 else 'neg' }}">₹{{ '{:,.0f}'.format(p.pnl or 0) }}</td></tr>{% endfor %}{% endfor %}
 </table>
 {% for mode in modes %}{% if a[mode].by_style %}<p class="muted">{{ mode|capitalize }} by style: {% for k, v in a[mode].by_style.items() %}{{ k }} {{ v.trades }} trades, {{ '%.0f'|format(v.wins / v.trades * 100) }}% winners, ₹{{ '{:,.0f}'.format(v.pnl) }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}{% endfor %}</div>
 {% endblock %}

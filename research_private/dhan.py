@@ -269,7 +269,13 @@ class DhanKite:
                  "last_price": float(h.get("lastTradedPrice") or 0)} for h in self.http.call("GET", "/holdings") or []]
 
     def positions(self):
-        return self.http.call("GET", "/positions") or []
+        """Kite shape: {"net": [{tradingsymbol, product, quantity}]} (quantity < 0 is a short)."""
+        inv = {v: k for k, v in PRODUCT.items()}
+        net = [{"tradingsymbol": x.get("tradingSymbol"), "exchange": "NSE" if "NSE" in str(x.get("exchangeSegment")) else "BSE",
+                "product": inv.get(x.get("productType"), x.get("productType")), "quantity": int(x.get("netQty") or 0),
+                "average_price": float(x.get("buyAvg") or x.get("sellAvg") or 0)}
+               for x in self.http.call("GET", "/positions") or []]
+        return {"net": net, "day": net}
 
 
 # ------------------------------------------------------------------ login + sessions

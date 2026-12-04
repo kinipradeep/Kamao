@@ -5,6 +5,10 @@ within 90 s -> order placed (+ stop-loss: GTT for delivery, SL order for intrada
 
 Hard rules:
   * You can only trade the account you own (admin can't trade family accounts and vice versa).
+  * Short selling is intraday (MIS) only, needs the account's "Allow short selling" switch, a stop-loss above
+    the entry (placed at the broker as soon as the order is sent) and stays under the account's max short
+    order value; no new shorts after 15:00 or near the upper circuit. Selling delivery (CNC) shares you don't
+    hold is refused: a failed delivery goes to the exchange auction with a penalty.
   * Global switch (KITE_ALLOW_ORDERS=1 for Zerodha, DHAN_ALLOW_ORDERS=1 for Dhan) and the account's
     trading_enabled flag must both be on. Dhan orders use Zerodha's quotes for the checks.
   * Orders come from the VM's registered static IP; we stay well under 10 orders/second.
@@ -90,7 +94,34 @@ def _orders_today(account_id: int, broker: str = "zerodha") -> int:
             OrderAudit.at >= start)) or 0
 
 
-def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now: dt.datetime | None = None) -> list[str]:
+SHORT_CUTOFF = dt.time(15, 0)          # no new intraday shorts after this (the broker squares off ~15:20)
+SHORT_CIRCUIT_GAP = 0.03               # refuse shorts within 3% of the upper circuit (squeeze, frozen book)
+
+
+def sell_context(t: Ticket, kite) -> tuple[bool, int | None]:
+    """(is this SELL a new short?, delivery shares held). An intraday SELL is a short unless it closes a long
+    intraday position of at least that size; a delivery SELL is never a short (checked against holdings)."""
+    if t.side != "SELL":
+        return False, None
+    if t.product == "MIS":
+        try:
+            pos = kite.positions()
+            net = pos.get("net", []) if isinstance(pos, dict) else pos
+            long_qty = sum(int(x.get("quantity") or 0) for x in net if x.get("tradingsymbol") == t.symbol
+                           and x.get("product") == "MIS" and int(x.get("quantity") or 0) > 0)
+        except Exception:
+            long_qty = 0
+        return t.qty > long_qty, None
+    try:
+        held = sum(int(h.get("quantity") or 0) + int(h.get("t1_quantity") or 0)
+                   for h in kite.holdings() if h.get("tradingsymbol") == t.symbol)
+    except Exception:
+        held = None                                   # couldn't check: the broker will still refuse a short sale
+    return False, held
+
+
+def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now: dt.datetime | None = None,
+                  short: bool = False, held: int | None = None) -> list[str]:
     p = []
     ltp = quote.get("last_price") or 0
     px = t.price if t.order_type == "LIMIT" else ltp
@@ -106,12 +137,27 @@ def risk_problems(t: Ticket, acct: KiteAccount, quote: dict, equity: float, now:
         p.append("Product must be CNC (delivery) or MIS (intraday)")
     if t.product == "MIS" and not acct.allow_intraday:
         p.append("Intraday (MIS) is switched off for this account")
-    if t.product == "MIS" and not t.stop_loss:
+    if t.product == "MIS" and not t.stop_loss and (t.side == "BUY" or short):
         p.append("Intraday orders need a stop-loss")
     value = (px or 0) * t.qty
     if value > acct.max_order_value:
         p.append(f"Order value ₹{value:,.0f} is above this account's limit ₹{acct.max_order_value:,.0f}")
-    if equity > 0 and t.side == "BUY" and value > equity * acct.max_position_pct / 100:
+    if t.side == "SELL" and t.product == "CNC" and held is not None and held < t.qty:
+        p.append(f"You hold {held} shares of {t.symbol}; selling {t.qty} in delivery would be a short sale, which "
+                 "isn't allowed overnight (exchange auction and penalty). Use intraday (MIS) to short")
+    if short:
+        if not getattr(acct, "allow_short", False):
+            p.append("Short selling is switched off for this account (admin setting)")
+        if value > getattr(acct, "max_short_value", 0.0):
+            p.append(f"Short value ₹{value:,.0f} is above this account's short limit "
+                     f"₹{getattr(acct, 'max_short_value', 0.0):,.0f}")
+        n = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
+        if n.time() >= SHORT_CUTOFF:
+            p.append("No new intraday shorts after 15:00 (too close to the broker's square-off)")
+        hi_c = quote.get("upper_circuit_limit")
+        if hi_c and ltp and ltp >= hi_c * (1 - SHORT_CIRCUIT_GAP):
+            p.append(f"Within {SHORT_CIRCUIT_GAP:.0%} of the upper circuit ({hi_c}): a squeeze could freeze the stock")
+    if equity > 0 and (t.side == "BUY" or short) and value > equity * acct.max_position_pct / 100:
         p.append(f"Position would be {value / equity * 100:.1f}% of the account (limit {acct.max_position_pct:.0f}%)")
     lo, hi = quote.get("lower_circuit_limit"), quote.get("upper_circuit_limit")
     if px and lo and hi and not (lo <= px <= hi):
@@ -156,24 +202,28 @@ def preview(user_id: int, t: Ticket, kite=None, now: dt.datetime | None = None, 
     if not quote:
         raise TradeRefused(f"No quote for {key}")
     equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
-    problems = risk_problems(t, acct, quote, equity, now)
+    short, held = sell_context(t, kite)
+    problems = risk_problems(t, acct, quote, equity, now, short, held)
     margin = None
     try:
         m = kite.order_margins([{"exchange": t.exchange, "tradingsymbol": t.symbol, "transaction_type": t.side,
                                  "variety": "regular", "product": t.product, "order_type": t.order_type,
                                  "quantity": t.qty, "price": t.price or 0}])
         margin = m[0].get("total") if m else None
-        if margin and t.side == "BUY" and margin > equity:
+        if margin and (t.side == "BUY" or short) and margin > equity:
             problems.append(f"Needs ₹{margin:,.0f} margin; available ₹{equity:,.0f}")
     except Exception as e:                            # margin API is advisory
         problems.append(f"Couldn't verify margin: {e}")
     out = {"ticket": asdict(t), "ltp": quote.get("last_price"), "equity": equity, "margin": margin,
-           "problems": problems, "variety": "regular" if market_open(now) else "amo", "broker": broker}
+           "problems": problems, "variety": "regular" if market_open(now) else "amo", "broker": broker,
+           "short": short}
+    if short and out["variety"] == "amo":
+        problems.append("Shorts only during market hours (the stop-loss must go in straight after the sale)")
     _audit(user_id, acct.id, "preview", asdict(t), {"problems": problems, "margin": margin}, t.source, broker)
     if not problems:
         token = secrets.token_urlsafe(24)
         _PENDING[token] = {"user_id": user_id, "account_id": acct.id, "ticket": t, "variety": out["variety"],
-                           "exp": time.time() + CONFIRM_TTL_S, "broker": broker}
+                           "exp": time.time() + CONFIRM_TTL_S, "broker": broker, "short": short}
         out["confirm_token"] = token
     return out
 
@@ -207,7 +257,7 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
         raise TradeRefused(f"{BROKERS[broker]} rejected the order: {e}") from e
     _audit(user_id, acct_id, "place", params, {"order_id": order_id}, t.source, broker)
     result = {"order_id": order_id, "stop": None, "broker": broker}
-    if t.stop_loss and t.side == "BUY":
+    if t.stop_loss and (t.side == "BUY" or pend.get("short")):
         result["stop"] = _protect(user_id, acct_id, kite, t, broker)
     if t.source.startswith("idea:") and broker == "zerodha":
         from . import bot
@@ -220,8 +270,19 @@ def confirm(user_id: int, token: str, kite=None) -> dict:
 
 
 def _protect(user_id, acct_id, kite, t: Ticket, broker: str = "zerodha"):
-    """Stop-loss after entry: GTT (single or OCO with target) for delivery, SL order for intraday."""
+    """Stop-loss after entry: GTT (single or OCO with target) for delivery, SL order for intraday. For an
+    intraday short the SL order is a BUY triggered above the entry."""
     try:
+        if t.side == "SELL":
+            if t.product != "MIS":
+                raise ValueError("shorts are intraday only")
+            oid = kite.place_order(variety="regular", exchange=t.exchange, tradingsymbol=t.symbol,
+                                   transaction_type="BUY", quantity=t.qty, product="MIS", order_type="SL",
+                                   trigger_price=t.stop_loss, price=round(t.stop_loss * 1.005, 1), validity="DAY",
+                                   tag="kamao-sl")
+            _audit(user_id, acct_id, "place", {"stop_loss": t.stop_loss, "cover": True}, {"order_id": oid}, t.source,
+                   broker)
+            return {"sl_order": oid}
         if t.product == "CNC":
             ltp = t.price or kite.ltp([f"{t.exchange}:{t.symbol}"])[f"{t.exchange}:{t.symbol}"]["last_price"]
             legs = [{"transaction_type": "SELL", "quantity": t.qty, "order_type": "LIMIT", "product": "CNC",
@@ -264,7 +325,8 @@ def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime
     if not quote:
         raise TradeRefused(f"No quote for {key}")
     equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
-    problems = risk_problems(t, acct, quote, equity, now)
+    short, held = sell_context(t, kite)
+    problems = risk_problems(t, acct, quote, equity, now, short, held)
     if problems:
         _audit(owner_id, account_id, "refused", asdict(t), {"problems": problems}, t.source, broker)
         raise TradeRefused("; ".join(problems))
@@ -289,9 +351,10 @@ def auto_protect(account_id: int, owner_id: int, kite, t: Ticket, broker: str = 
 
 
 def auto_exit(account_id: int, owner_id: int, kite, symbol: str, qty: int, product: str, stop_ref: str | None,
-              price: float | None = None, source: str = "autopilot", broker: str = "zerodha") -> str:
-    """Close an Autopilot position: remove its stop (GTT or SL order) first, then sell. Exits are always
-    allowed (even after a kill switch) so positions are never left without management."""
+              price: float | None = None, source: str = "autopilot", broker: str = "zerodha", side: str = "BUY") -> str:
+    """Close an Autopilot position: remove its stop (GTT or SL order) first, then sell (a long) or buy back
+    (a short, side="SELL"). Exits are always allowed (even after a kill switch) so positions are never left
+    without management."""
     if stop_ref:
         try:
             if product == "CNC":
@@ -300,7 +363,8 @@ def auto_exit(account_id: int, owner_id: int, kite, symbol: str, qty: int, produ
                 kite.cancel_order(variety="regular", order_id=stop_ref)
         except Exception as e:                        # already triggered / gone: carry on with the sell
             _audit(owner_id, account_id, "error", {"cancel_stop": stop_ref}, {"error": str(e)}, source, broker)
-    params = dict(variety="regular", exchange="NSE", tradingsymbol=symbol, transaction_type="SELL", quantity=qty,
+    params = dict(variety="regular", exchange="NSE", tradingsymbol=symbol,
+                  transaction_type="BUY" if side == "SELL" else "SELL", quantity=qty,
                   product=product, validity="DAY", tag="kamao-auto")
     if price:
         params.update(order_type="LIMIT", price=round(price, 1))

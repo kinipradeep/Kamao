@@ -3,6 +3,12 @@
   day trade  (09:25 IST)  10 minutes after the open: gap-and-go, breaking yesterday's high on heavy
                           early volume, gap-down reversal. Intraday (MIS) plans: stop under the day's low /
                           VWAP (max 1.5% risk), target 2R, exit by 15:15.
+  day shorts (09:25 IST)  the mirror image, saved as their own list ("ishort"): breaking yesterday's low,
+                          gap-down-and-go, failed gap-up, heavy selling below VWAP. Only on weak days (NIFTY
+                          below its 200-day average or below today's open and yesterday's close), only very
+                          liquid stocks (F&O list when known; >= SHORT_MIN_VALUE_CR crore traded a day), never
+                          within 3% of the upper circuit or with results/board meetings due. Plans: stop above
+                          the day's high / VWAP (max 1.5%), target 2R, bought back by 15:15.
   BTST       (15:00 IST)  "buy today, sell tomorrow": strong close near the day's high on heavy volume,
                           or a fresh 20-day breakout today. Delivery (CNC) plans: stop under today's low or
                           1 ATR (max 4% risk), target 1.5R, sell the next trading day.
@@ -164,6 +170,126 @@ def score(x: dict, keys: list[str], rs_rank: float, sent: float | None, events: 
     return round(val, 1), flags
 
 
+# ------------------------------------------------------------------ shorts (intraday only)
+SHORT_MIN_VALUE_CR = float(os.getenv("SHORT_MIN_VALUE_CR", "25"))
+SHORT_TOP_N = int(os.getenv("SHORT_TOP_N", "5"))
+SHORTS = {
+    "prev_low_break": ("Breaking yesterday's low", lambda x: x["ltp"] < x["prev_low"] and x["ltp"] <= x["low"] * 1.003
+                       and x["ltp"] < x["vwap"] and x["rel_vol"] >= 1.5,
+                       "trading below yesterday's low ({prev_low:.2f}) on {rel_vol:.1f}x early volume"),
+    "gap_down_go": ("Gap down and falling", lambda x: x["gap_pct"] <= -1 and x["ltp"] < x["open"] and x["ltp"] <= x["low"] * 1.005
+                    and x["ltp"] < x["vwap"] and x["rel_vol"] >= 2,
+                    "opened {gap_pct:+.1f}% lower and is holding near the low below VWAP on {rel_vol:.1f}x volume"),
+    "gap_up_fade": ("Failed gap up", lambda x: x["gap_pct"] >= 1 and x["ltp"] < x["prev_close"] and x["ltp"] < x["vwap"],
+                    "opened {gap_pct:+.1f}% higher but is now below yesterday's close and VWAP"),
+    "vwap_selling": ("Heavy selling below VWAP", lambda x: x["ltp"] < x["vwap"] * 0.995 and x["chg_pct"] <= -1.5
+                     and x["rel_vol"] >= 2 and x["close_in_range"] <= 0.25,
+                     "down {chg_pct:+.1f}% in the bottom quarter of today's range, below VWAP, {rel_vol:.1f}x volume"),
+}
+
+
+def short_plan(x: dict) -> dict:
+    entry, atr = float(x["ltp"]), max(float(x["atr"]), float(x["ltp"]) * 0.005)
+    stop = min(max(float(x["high"]), float(x["vwap"])), entry + 0.5 * atr, entry * 1.015)
+    risk = max(stop - entry, entry * 0.003)
+    target = entry - 2 * risk
+    return {"entry": round(entry, 2), "stop": round(entry + risk, 2), "target": round(target, 2),
+            "rr": round((entry - target) / risk, 2), "hold_days": 0, "side": "SELL"}
+
+
+def short_score(x: dict, keys: list[str], rs_rank: float, sent: float | None, weights: dict) -> tuple[float, list[str]]:
+    """Mirror of score(): weak relative strength, close near the day's low and soft news help a short."""
+    val = 100 * (0.35 * min(len(keys), 2) / 2 + 0.25 * min(max((x["rel_vol"] - 1) / 3, 0), 1)
+                 + 0.20 * (1 - rs_rank) + 0.10 * min(max(1 - x["close_in_range"], 0), 1)
+                 + 0.10 * (min(max(0.5 - sent, 0), 1) if sent is not None else 0.5))
+    flags = ["intraday short (MIS): needs 'Allow short selling' on your account; bought back by 15:15"]
+    if sent is not None and sent > 0.2:
+        val -= 10
+        flags.append(f"positive news flow ({sent:+.2f}): squeeze risk")
+    w = [weights[f"ishort:{k}"] for k in keys if f"ishort:{k}" in weights]
+    if w:
+        val *= min(max(max(w) ** 0.5, 0.6), 1.5)
+    return round(val, 1), flags
+
+
+def market_weak(kite=None, bench: pd.DataFrame | None = None, today: dt.date | None = None) -> tuple[bool, str]:
+    """Shorts only on weak days: NIFTY below its 200-day average, or trading below today's open and yesterday's close."""
+    why = []
+    try:
+        if bench is None:
+            from .kite.sync import candles
+            bench = candles(settings.BENCHMARK)
+        b = bench.sort_values("date")
+        if today is not None:
+            b = b[pd.to_datetime(b.date).dt.date < today]
+        if len(b) >= 200 and float(b.close.iat[-1]) < float(b.close.tail(200).mean()):
+            why.append("NIFTY below its 200-day average")
+    except Exception:
+        pass
+    if kite is not None:
+        key = f"NSE:{settings.BENCHMARK}"
+        try:
+            q = kite.quote([key]).get(key, {})
+            o = q.get("ohlc") or {}
+            if q.get("last_price") and o.get("open") and o.get("close") and \
+                    q["last_price"] < o["open"] and q["last_price"] < o["close"]:
+                why.append("NIFTY below today's open and yesterday's close")
+        except Exception:
+            pass
+    return bool(why), " and ".join(why) or "market not weak (NIFTY above its 200-day average and holding up today)"
+
+
+_FNO: dict = {}
+
+
+def fno_symbols(kite=None) -> set[str]:
+    """Stocks with F&O contracts (tight spreads, enough lenders for intraday shorts). Empty when unknown."""
+    today = dt.date.today()
+    if _FNO.get("day") == today:
+        return _FNO["syms"]
+    syms: set[str] = set()
+    if kite is not None:
+        try:
+            syms = {i["name"] for i in kite.instruments("NFO") if i.get("segment") == "NFO-FUT" and i.get("name")}
+        except Exception as e:
+            log.info("F&O list unavailable: %s", e)
+    _FNO.update(day=today, syms=syms)
+    return syms
+
+
+def build_shorts(feats: list[dict], rs: pd.Series, sents: dict, events: dict, gov: dict, weights: dict,
+                 sizing: tuple, fno: set[str] | None = None, top_n: int = SHORT_TOP_N) -> list[dict]:
+    from .trading import size_position
+    equity, risk_pct, max_value, _held = sizing
+    out = []
+    for x in feats:
+        sym = x["symbol"]
+        if x["value_cr"] < SHORT_MIN_VALUE_CR or (fno and sym not in fno):
+            continue
+        if events.get(sym) or gov.get(sym):
+            continue                                    # results / board meeting / governance: gap risk both ways
+        if x.get("upper_circuit") and x["ltp"] >= float(x["upper_circuit"]) * 0.97:
+            continue
+        hits = _hits(x, SHORTS)
+        if not hits:
+            continue
+        keys = [k for k, _ in hits]
+        val, flags = short_score(x, keys, float(rs[sym]), sents.get(sym), weights)
+        if val < MIN_SCORE:
+            continue
+        pl = short_plan(x)
+        qty = size_position(equity, risk_pct / 2, pl["entry"], pl["stop"], max_value) if equity else 0
+        facts = scanner.clean({k: x[k] for k in ("ltp", "open", "high", "low", "prev_close", "vwap", "chg_pct", "gap_pct",
+                                                 "rel_vol", "close_in_range", "prev_high", "prev_low", "high20", "sma20",
+                                                 "sma50", "atr_pct", "ret_3m", "value_cr")})
+        facts["side"] = "SELL"
+        reasons = [why for _, why in hits] + [f"3-month weakness: bottom {max(1, round(rs[sym] * 100))}% of the scan"]
+        out.append({"symbol": sym, "horizon": "ishort", "score": val, "close": x["ltp"], **pl, "qty": int(qty),
+                    "p_up": None, "exp_pct": None, "sent": sents.get(sym), "setups": keys,
+                    "reasons": reasons, "flags": flags, "facts": facts, "llm": {}})
+    return sorted(out, key=lambda r: r["score"], reverse=True)[:top_n]
+
+
 # ------------------------------------------------------------------ run
 PROMPT = """{mode_text} candidate: {symbol} (NSE) at {time} IST, last price {ltp}.
 Today: open {open}, high {high}, low {low}, VWAP {vwap:.2f}, change {chg_pct:+.1f}% vs yesterday's close {prev_close},
@@ -191,10 +317,12 @@ def ai_review(recs: list[dict], mode: str, now: dt.datetime) -> None:
             x = rec["facts"]
             try:
                 out = prov.complete_json(recommend.SYSTEM, PROMPT.format(
-                    mode_text="Intraday (MIS) day trade" if mode == "intraday" else "Buy today, sell tomorrow (BTST, delivery)",
+                    mode_text={"intraday": "Intraday (MIS) day trade",
+                               "ishort": "Intraday SHORT (MIS: sell first, buy back by 15:15; target is BELOW entry)"}
+                    .get(mode, "Buy today, sell tomorrow (BTST, delivery)"),
                     time=now.astimezone(IST).strftime("%H:%M"), top=(1 - x["close_in_range"]) * 100,
-                    setups="; ".join(rec["reasons"][:3]), risk_pct=(rec["entry"] - rec["stop"]) / rec["entry"] * 100,
-                    exit_text="exit by 15:15 today" if mode == "intraday" else "sell tomorrow",
+                    setups="; ".join(rec["reasons"][:3]), risk_pct=abs(rec["entry"] - rec["stop"]) / rec["entry"] * 100,
+                    exit_text="exit by 15:15 today" if mode in ("intraday", "ishort") else "sell tomorrow",
                     flags="; ".join(rec["flags"]) or "none found",
                     items="\n".join(f"- {i}" for i in items.get(rec["symbol"], [])[:8]) or "- none",
                     symbol=rec["symbol"], **{k: rec[k] for k in ("entry", "stop", "target", "rr")}, **x), max_tokens=400)
@@ -212,8 +340,9 @@ def ai_review(recs: list[dict], mode: str, now: dt.datetime) -> None:
 
 def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: dt.datetime,
           sents: dict, events: dict, gov: dict, weights: dict, sizing: tuple, top_n: int = TOP_N,
-          chartink: dict[str, list[str]] | None = None) -> list[dict]:
-    """chartink: {symbol: [scan names]} from today's Chartink alerts for this mode; each scan counts as a setup."""
+          chartink: dict[str, list[str]] | None = None, shorts: dict | None = None) -> list[dict]:
+    """chartink: {symbol: [scan names]} from today's Chartink alerts for this mode; each scan counts as a setup.
+    shorts: for the day-trade scan, {"weak": bool, "fno": set} -> the short list is written into shorts["recs"]."""
     from .chartink import setup_key
     from .trading import size_position
     setups = INTRADAY if mode == "intraday" else BTST
@@ -229,6 +358,9 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
     if not feats:
         return []
     rs = pd.Series({x["symbol"]: x["ret_3m"] for x in feats}).rank(pct=True)
+    if shorts is not None:
+        shorts["recs"] = build_shorts(feats, rs, sents, events, gov, weights, sizing, shorts.get("fno")) \
+            if shorts.get("weak") else []
     equity, risk_pct, max_value, held = sizing
     out = []
     for x in feats:
@@ -259,7 +391,7 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
 
 
 def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = True,
-        quotes: pd.DataFrame | None = None, daily: dict | None = None) -> dict:
+        quotes: pd.DataFrame | None = None, daily: dict | None = None, weak_market: bool | None = None) -> dict:
     """mode: 'intraday' (09:25) or 'btst' (15:00)."""
     assert mode in ("intraday", "btst")
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -295,13 +427,23 @@ def run(mode: str, kite=None, now: dt.datetime | None = None, use_llm: bool = Tr
         sizing = _admin_sizing()
     except Exception:
         sizing = (0.0, 1.0, 1e9, set())
+    sh = None
+    if mode == "intraday":
+        weak, why = market_weak(kite, today=t.date()) if weak_market is None else (weak_market, "given")
+        sh = {"weak": weak, "why": why, "fno": fno_symbols(kite)}
     recs = build(quotes, daily, mode, now, recommend.sentiment_map(), recommend.upcoming_events(days=1 if mode == "intraday" else 2),
-                 recommend.governance_flags(), bot.arm_weights(), sizing, chartink=ck)
+                 recommend.governance_flags(), bot.arm_weights(), sizing, chartink=ck, shorts=sh)
+    shorts = (sh or {}).get("recs", [])
     if use_llm:
         ai_review(recs, mode, now)
-    recommend.save(t.date(), {mode: recs})
-    return {"mode": mode, "at": t.strftime("%H:%M"), "scanned": len(quotes), "picks": [r["symbol"] for r in recs],
-            "chartink": sorted(ck)}
+        ai_review(shorts, "ishort", now)
+    recommend.save(t.date(), {mode: recs, **({"ishort": shorts} if sh is not None else {})})
+    out = {"mode": mode, "at": t.strftime("%H:%M"), "scanned": len(quotes), "picks": [r["symbol"] for r in recs],
+           "chartink": sorted(ck)}
+    if sh is not None:
+        out["shorts"] = [r["symbol"] for r in shorts]
+        out["shorts_note"] = sh["why"]
+    return out
 
 
 MAX_CHARTINK_EXTRA = 40

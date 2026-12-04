@@ -433,9 +433,12 @@ def save(today: dt.date, out: dict) -> None:
         for horizon, recs in out.items():
             for rank, r in enumerate(recs, 1):
                 takes = [pid for pid, v in r["llm"].items() if v["verdict"] == "take"]
-                idea_id = s.scalar(select(TradeIdea.id).where(TradeIdea.made_on == today, TradeIdea.symbol == r["symbol"]))
-                if idea_id is None:
-                    prefix = {"intraday": "intraday", "btst": "btst"}.get(horizon, "scan")
+                same = s.scalar(select(TradeIdea).where(TradeIdea.made_on == today, TradeIdea.symbol == r["symbol"]))
+                idea_id = same.id if same is not None else None
+                if same is not None and (same.stop > same.entry) != (r["stop"] > r["entry"]):
+                    idea_id = None                    # a long and a short on the same stock today: score only the first
+                elif idea_id is None:
+                    prefix = {"intraday": "intraday", "btst": "btst", "ishort": "ishort"}.get(horizon, "scan")
                     arms = [f"{prefix}:{k}" if not k.startswith("list:") else k for k in r["setups"]] or [prefix]
                     arms += [f"{prefix}+{pid}" for pid in takes]
                     idea = TradeIdea(made_on=today, symbol=r["symbol"], p_up=float(r["p_up"] if r["p_up"] is not None else 0.5),
@@ -453,7 +456,7 @@ def save(today: dt.date, out: dict) -> None:
         s.commit()
 
 
-HORIZONS = ("short", "long", "intraday", "btst")
+HORIZONS = ("short", "long", "intraday", "ishort", "btst")
 
 
 def latest_days() -> dict[str, dt.date | None]:

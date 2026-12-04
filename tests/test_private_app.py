@@ -125,6 +125,29 @@ def test_trading_switches_limits_and_one_tap_confirm(people, fake, monkeypatch):
     assert actions.count("place") == 1 and "gtt" in actions and "preview" in actions
 
 
+def test_manual_intraday_short_needs_permission_and_gets_a_buy_stop(people, fake, monkeypatch):
+    admin, a1 = people["admin"], people["a1"]
+    monkeypatch.setattr(ksettings, "KITE_ALLOW_ORDERS", True)
+    login_kite(a1.id, fake)
+    enable(a1.id, allow_intraday=True, allow_short=False, max_order_value=1e6, max_position_pct=100.0,
+           max_short_value=50000.0)
+    t = trading.Ticket(symbol="TCS", side="SELL", qty=10, price=100.0, product="MIS", stop_loss=101.5, target=97.0)
+    pv = trading.preview(admin.id, t, now=MARKET)
+    assert pv["short"] and any("Short selling is switched off" in p for p in pv["problems"])
+    overnight = trading.preview(admin.id, trading.Ticket(symbol="TCS", side="SELL", qty=10, price=100.0), now=MARKET)
+    assert any("short sale" in p for p in overnight["problems"])          # no holdings: no delivery sale
+    enable(a1.id, allow_short=True)
+    pv = trading.preview(admin.id, t, now=MARKET)
+    assert pv["problems"] == [] and pv["confirm_token"]
+    res = trading.confirm(admin.id, pv["confirm_token"])
+    assert fake.orders[0]["transaction_type"] == "SELL" and fake.orders[0]["product"] == "MIS"
+    stop = fake.orders[1]
+    assert res["stop"] == {"sl_order": "ORD2"} and stop["transaction_type"] == "BUY" and stop["trigger_price"] == 101.5
+    with Session() as s:
+        s.get(KiteAccount, a1.id).allow_short = False                      # leave the account as other tests expect
+        s.commit()
+
+
 def test_position_sizing():
     assert trading.size_position(200000, 1.0, 100, 95, 1e9) == 400             # ₹2,000 risk / ₹5 per share
     assert trading.size_position(200000, 1.0, 100, 95, 10000) == 100          # capped by max order value
@@ -739,6 +762,19 @@ def test_autopilot_and_screener_pages(people, fake, monkeypatch):
     st = autopilot.state()
     assert st.live_on and st.risk_per_trade_pct == 1.0 and st.styles == ["swing", "btst"] and st.live_fraction == 0.10
     autopilot.update(live_on=False)
+    # intraday shorts: their own limits (bounded) and a separate real-money confirmation
+    page = admin.get("/autopilot").text
+    assert "Intraday shorts" in page and "Max open shorts" in page and "Real-money shorts" in page
+    base = {"token": tok, "pot": "50000", "risk": "0.5", "daily": "3", "drawdown": "10", "max_positions": "5",
+            "paper_on": "yes", "styles": ["swing"], "shorts_paper": "yes"}
+    r = admin.post("/autopilot/settings", data={**base, "shorts_live": "yes"})
+    assert "short risk" in r.text and not autopilot.state().shorts_live
+    admin.post("/autopilot/settings", data={**base, "shorts_live": "yes", "understand_shorts": "yes", "short_risk": "5",
+                                           "max_shorts": "9", "short_exposure": "90", "short_daily": "0.5"})
+    st = autopilot.state()
+    assert st.shorts_live and st.shorts_paper and st.short_risk_pct == 1.0 and st.max_shorts == 3
+    assert st.short_exposure_pct == 50.0 and st.short_daily_loss_pct == 0.5
+    autopilot.update(shorts_live=False)
     # a paper position closes from the page
     with Session() as s:
         p = AutoPosition(mode="paper", style="swing", strategy="swing_breakout", symbol="PAPERCO", product="CNC", qty=10,

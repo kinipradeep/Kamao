@@ -37,14 +37,15 @@ from sqlalchemy import select
 
 log = logging.getLogger("decide")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
-GROUPS = {"short": "swing", "long": "swing", "intraday": "intraday", "btst": "btst"}
-ARM_PREFIX = {"short": "scan", "long": "scan", "intraday": "intraday", "btst": "btst"}
-COST_PCT = {"intraday": 0.0011, "swing": 0.0038, "btst": 0.0038}      # round trip on ~₹10k (costs.py), + slippage
+GROUPS = {"short": "swing", "long": "swing", "intraday": "intraday", "btst": "btst", "ishort": "ishort"}
+ARM_PREFIX = {"short": "scan", "long": "scan", "intraday": "intraday", "btst": "btst", "ishort": "ishort"}
+COST_PCT = {"intraday": 0.0011, "swing": 0.0038, "btst": 0.0038, "ishort": 0.0011}   # round trip on ~₹10k, + slippage
+SHORT_HORIZONS = {"ishort"}                                           # intraday shorts: evidence read the other way
 SLIP = 0.001
 MARGIN, MIN_EV = 0.05, 0.10
 MIN_FIT = 150
 SHRINK_N = 20                                                         # arm results count fully after ~20 ideas
-BASE_PRIOR = {"swing": 0.42, "intraday": 0.38, "btst": 0.45}          # before any history (rr 1.5-2 break-even 0.33-0.40)
+BASE_PRIOR = {"swing": 0.42, "intraday": 0.38, "btst": 0.45, "ishort": 0.35}   # before any history (rr 1.5-2 break-even 0.33-0.40)
 FEATURES = ["score", "rr", "p_up", "n_setups", "confluence", "ai_take", "ai_avoid", "arm_edge", "flags", "rel_vol",
             "rs", "atr_pct", "regime_ok"]
 # prior log-odds steps per unit of each (centred) feature; small on purpose
@@ -186,6 +187,10 @@ def gather(rec, ctx: dict) -> Evidence:
              "rel_vol": math.log(max(float(rel), 0.1)) if rel else 0.0, "rs": rs,
              "atr_pct": float(f.get("atr_pct") or 0.0) / 10,
              "regime_ok": ctx["regime_ok"] if ctx["regime_ok"] is not None else 0.5}
+    if horizon in SHORT_HORIZONS:          # a short is helped by a low forecast, weak relative strength, a weak market
+        feats["p_up"] = 1 - feats["p_up"]
+        feats["rs"] = 1 - feats["rs"]
+        feats["regime_ok"] = 1 - feats["regime_ok"]
     notes = []
     if sources:
         notes.append("also flagged by " + ", ".join(sources[:4]))
@@ -225,13 +230,18 @@ def prior_p(ev: Evidence, group: str, base: float) -> float:
 
 
 def cost_r(group: str, entry: float, stop: float) -> float:
-    risk = max((entry - stop) / entry, 1e-4)
+    risk = max(abs(entry - stop) / entry, 1e-4)
     return (COST_PCT[group] + SLIP) / risk
 
 
 def judge(ev: Evidence, entry: float, stop: float, target: float | None, group: str,
           model: dict | None = None, base: float | None = None) -> Verdict:
-    rr = ((target - entry) / (entry - stop)) if target and entry > stop else ev.feats.get("rr") or 1.5
+    if target and entry > stop:
+        rr = (target - entry) / (entry - stop)
+    elif target and stop > entry:                             # short: sold at entry, target below, stop above
+        rr = (entry - target) / (stop - entry)
+    else:
+        rr = ev.feats.get("rr") or 1.5
     base = base if base is not None else base_rate(group)[0]
     if model and model.get("use"):
         p, how = predict(model, ev.feats), "fitted"
@@ -255,7 +265,8 @@ def judge(ev: Evidence, entry: float, stop: float, target: float | None, group: 
 
 
 # ------------------------------------------------------------------ learning from closed ideas
-DECIDE_AT = {"short": dt.time(9, 25), "long": dt.time(9, 25), "intraday": dt.time(10, 30), "btst": dt.time(15, 20)}
+DECIDE_AT = {"short": dt.time(9, 25), "long": dt.time(9, 25), "intraday": dt.time(10, 30), "btst": dt.time(15, 20),
+             "ishort": dt.time(10, 30)}
 
 
 def training_rows(group: str, limit: int | None = 3000, feats: bool = True) -> list[tuple[dict | None, int, dt.date]]:
@@ -332,7 +343,7 @@ def refit_all() -> dict[str, dict]:
     init_db()
     out = {}
     with Session() as s:
-        for g in ("swing", "intraday", "btst"):
+        for g in ("swing", "intraday", "btst", "ishort"):
             m = fit(g)
             out[g] = m
             s.add(LabResult(strategy=f"decision_{g}", style=g, passed=bool(m.get("use")), metrics=m, note=m.get("note")))

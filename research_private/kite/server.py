@@ -644,7 +644,7 @@ def recommendations(request: Request, tab: str = "short", hide_avoid: int = 0, u
         record, status = track.record(), track.open_status(rows)
     except Exception:
         record, status = {"lists": {}, "setups": [], "recent": []}, {}
-    mode = {"intraday": "intraday", "btst": "btst"}.get(tab, "swing")
+    mode = {"intraday": "intraday", "ishort": "intraday", "btst": "btst"}.get(tab, "swing")
     return render(request, "p_reco.html", u, day=days.get(tab), rows=rows, tab=tab, hide_avoid=hide_avoid,
                   counts={k: len(v) for k, v in lists.items()}, scan=_SCANS[mode], mode=mode,
                   mode_label=SCAN_MODES[mode], screens=recommend.lists_map(), record=record, status=status,
@@ -708,7 +708,7 @@ def autopilot_page(request: Request, u: PrivateUser = Depends(admin_only)):
     return render(request, "p_autopilot.html", u, a=autopilot.summary(), lab_state=_LAB, research=True,
                   decisions=decide.recent(today), calib=decide.calibration(), dmodels=decide.models(),
                   dhan_orders=dhan.ALLOW_ORDERS,
-                  allow_orders=settings.KITE_ALLOW_ORDERS, styles=list(autopilot.STYLE_CAP), msg=request.query_params.get("msg"))
+                  allow_orders=settings.KITE_ALLOW_ORDERS, styles=list(autopilot.LONG_STYLES), msg=request.query_params.get("msg"))
 
 
 def _num(v, lo, hi, default):
@@ -724,7 +724,9 @@ def autopilot_settings(request: Request, token: str = Form(""), pot: str = Form(
                        max_positions: str = Form(""), daily: str = Form(""), drawdown: str = Form(""),
                        paper_on: str = Form(""), live_on: str = Form(""), understand: str = Form(""),
                        styles: list[str] = Form(default=[]), broker: str = Form("zerodha"),
-                       u: PrivateUser = Depends(admin_only)):
+                       shorts_paper: str = Form(""), shorts_live: str = Form(""), understand_shorts: str = Form(""),
+                       short_risk: str = Form(""), max_shorts: str = Form(""), short_exposure: str = Form(""),
+                       short_daily: str = Form(""), u: PrivateUser = Depends(admin_only)):
     """Limits are bounded here so a typo can't create a dangerous setting. One form per pot (Zerodha / Dhan)."""
     check_csrf(request, token)
     from .. import autopilot
@@ -735,13 +737,21 @@ def autopilot_settings(request: Request, token: str = Form(""), pot: str = Form(
     want_live = live_on == "yes"
     if want_live and not st.live_on and understand != "yes":
         return RedirectResponse("/autopilot?msg=Tick+the+box+to+confirm+real+money+before+switching+live+on", 303)
+    want_short_live = shorts_live == "yes"
+    if want_short_live and not st.shorts_live and understand_shorts != "yes":
+        return RedirectResponse("/autopilot?msg=Tick+the+box+about+short+risk+before+switching+real-money+shorts+on", 303)
     autopilot.update(broker, pot=_num(pot, 10_000, 10_00_000, st.pot),
                      risk_per_trade_pct=_num(risk, 0.1, 1.0, st.risk_per_trade_pct),
                      max_positions=int(_num(max_positions, 1, 10, st.max_positions)),
                      daily_loss_pct=_num(daily, 0.5, 5.0, st.daily_loss_pct),
                      max_drawdown_pct=_num(drawdown, 2.0, 20.0, st.max_drawdown_pct),
                      paper_on=paper_on == "yes" and broker == "zerodha", live_on=want_live and not st.live_killed,
-                     styles=[x for x in styles if x in autopilot.STYLE_CAP])
+                     styles=[x for x in styles if x in autopilot.LONG_STYLES],
+                     shorts_paper=shorts_paper == "yes" and broker == "zerodha", shorts_live=want_short_live,
+                     short_risk_pct=_num(short_risk, 0.05, 1.0, st.short_risk_pct),
+                     max_shorts=int(_num(max_shorts, 0, 3, st.max_shorts)),
+                     short_exposure_pct=_num(short_exposure, 5.0, 50.0, st.short_exposure_pct),
+                     short_daily_loss_pct=_num(short_daily, 0.25, 3.0, st.short_daily_loss_pct))
     return RedirectResponse("/autopilot?msg=Saved", 303)
 
 
@@ -793,7 +803,7 @@ def autopilot_close(request: Request, pid: int, token: str = Form(""), u: Privat
             else:
                 try:
                     auto_exit(st.account_id, autopilot._owner(st), kite, p.symbol, p.qty, p.product, p.stop_ref,
-                              broker=broker)
+                              broker=broker, side=p.side or "BUY")
                 except (TradeRefused, AttributeError) as e:
                     return render(request, "p_msg.html", u, msg=f"Couldn't close {p.symbol}: {e}")
                 autopilot._close(p, px, "manual", dt.datetime.now(dt.timezone.utc), s)
@@ -984,7 +994,8 @@ def link_dhan(request: Request, token: str = Form(""), owner_id: int = Form(...)
 def update_limits(request: Request, acct_id: int, token: str = Form(""), trading_enabled: str = Form(""),
                   max_order_value: float = Form(...), max_orders_per_day: int = Form(...),
                   max_position_pct: float = Form(...), risk_per_trade_pct: float = Form(...),
-                  allow_intraday: str = Form(""), broker: str = Form("zerodha"), u: PrivateUser = Depends(admin_only)):
+                  allow_intraday: str = Form(""), broker: str = Form("zerodha"), allow_short: str = Form(""),
+                  max_short_value: float = Form(25000.0), u: PrivateUser = Depends(admin_only)):
     check_csrf(request, token)
     with Session() as s:
         a = s.get(DhanAccount if broker == "dhan" else KiteAccount, acct_id)
@@ -996,10 +1007,13 @@ def update_limits(request: Request, acct_id: int, token: str = Form(""), trading
         a.max_position_pct = max(0.0, min(max_position_pct, 100.0))
         a.risk_per_trade_pct = max(0.0, min(risk_per_trade_pct, 5.0))
         a.allow_intraday = allow_intraday == "yes"
+        a.allow_short = allow_short == "yes" and a.allow_intraday      # shorts are intraday only
+        a.max_short_value = max(0.0, min(max_short_value, 1e8))
         accounts.audit(s, u, "limits", a.owner_id,
                        f"{a.label}: trading={'on' if a.trading_enabled else 'off'} max_order={a.max_order_value:.0f} "
                        f"orders/day={a.max_orders_per_day} position%={a.max_position_pct} risk%={a.risk_per_trade_pct} "
-                       f"intraday={'on' if a.allow_intraday else 'off'}")
+                       f"intraday={'on' if a.allow_intraday else 'off'} short={'on' if a.allow_short else 'off'} "
+                       f"max_short={a.max_short_value:.0f}")
         s.commit()
     return RedirectResponse("/admin", 303)
 
