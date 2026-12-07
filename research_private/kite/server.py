@@ -1002,7 +1002,12 @@ def learning(request: Request, u: PrivateUser = Depends(admin_only)):
     with Session() as s:
         arms = s.scalars(select(ArmState).order_by(ArmState.weight.desc())).all()
         lessons = s.scalars(select(Lesson).order_by(Lesson.created_at.desc()).limit(40)).all()
-    return render(request, "p_learning.html", u, arms=arms, lessons=lessons, stats=bot.stats())
+    try:
+        from .. import learn_ml
+        ml = learn_ml.status()
+    except Exception as e:
+        ml = {"error": str(e)}
+    return render(request, "p_learning.html", u, arms=arms, lessons=lessons, stats=bot.stats(), ml=ml)
 
 
 @app.get("/captures", response_class=HTMLResponse)

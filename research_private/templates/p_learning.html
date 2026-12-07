@@ -1,4 +1,13 @@
 {% extends "p_base.html" %}{% block body %}
+<div class="card"><h2>Kamao's own model</h2><p class="muted">Every weekday at 17:30 (and Saturday after the lab) Kamao retrains a weights file per list on every closed idea, plus years of lab signals, testing it only on later ideas it never saw. The newest file runs in <b>shadow</b> (its P(win) is logged beside each decision) and takes over only when it beats the model in use, the starting rules and a plain logistic model on unseen live ideas. A model in use that later does worse than the starting rules is demoted. It only changes P(win): never limits, sizes beyond them, stops or switches.</p>
+<table><tr><th>List</th><th>In use</th><th>Newest (shadow)</th><th>Rows (live / lab)</th><th>Brier on unseen live ideas</th><th>Status</th></tr>
+{% for g, st in (ml or {}).items() if g != 'error' %}{% set ch = st.get('champion') %}{% set cl = st.get('challenger') %}
+<tr><td>{{ g }}</td><td>{{ ch.file if ch else '—' }}{% if ch %}<br><span class="muted">since {{ (ch.promoted_at or '')[:10] }}</span>{% endif %}</td>
+<td>{{ cl.file if cl else '—' }}{% if cl %}<br><span class="muted">{{ (cl.trained_at or '')[:16]|replace('T', ' ') }}</span>{% endif %}</td>
+<td>{% if cl %}{{ cl.n_live }} / {{ cl.n_lab }}{% else %}—{% endif %}</td>
+<td>{% if cl and cl.metrics and cl.metrics.brier_live is not none %}{{ '%.4f'|format(cl.metrics.brier_live) }} on {{ cl.metrics.n_test_live }}{% for k, b in (cl.metrics.baselines or {}).items() %}<br><span class="muted">{{ k }} {{ '%.4f'|format(b) }}</span>{% endfor %}{% else %}—{% endif %}</td>
+<td>{{ cl.why if cl else 'waiting for enough closed ideas' }}{% if st.get('demoted') %}<br><span class="neg">a model was demoted {{ (st.demoted.demoted_at or '')[:10] }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No model trained yet{% if ml and ml.error %}: {{ ml.error }}{% endif %}.</td></tr>{% endfor %}</table></div>
 <div class="card"><h2>How the bot is learning</h2><p class="muted">Each closed idea earns its strategy a reward equal to its R-multiple (return ÷ risk taken). Winning strategies gain weight and losing ones lose it, by at most 25% per step, within 0.25×–4×. The probability threshold is re-chosen from realised results, shrunk towards caution until there's enough history. Learning never changes your risk limits, sizes or the confirm step.</p>
 <p>Threshold now: <b>{{ '%.0f%%'|format(stats.threshold * 100) }}</b> · closed ideas: {{ stats.closed }}</p>
 <table><tr><th>Strategy</th><th>Weight</th><th>Ideas closed</th><th>Wins</th><th>Avg R</th></tr>

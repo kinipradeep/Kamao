@@ -200,6 +200,21 @@ def schedule():
             logging.info("decision models: %s", {g: m.get("note") for g, m in refit_all().items()})
         except Exception:
             logging.exception("decision model refit failed")
+        try:                                           # rebuild the historical rows, then retrain the weights files
+            from .. import learn_ml
+            logging.info("ml lab rows: %s", learn_ml.refresh_lab())
+            ml_job()
+        except Exception:
+            logging.exception("ml refresh failed")
+
+    def ml_job():
+        """Retrain Kamao's own models on everything closed so far; promote / demote by unseen live results."""
+        from .. import learn_ml
+        out = learn_ml.nightly()
+        logging.info("ml: %s", {g: (r.get("train", {}).get("why") or r.get("train", {}).get("note") or r.get("error"))
+                                for g, r in out.items()})
+
+    sch.add_job(ml_job, "cron", day_of_week="mon-fri", hour=17, minute=30)            # after the 16:45 scoring
 
     # every minute 09:15-15:30 (exits, limits, entries in each style's window); max_instances=1 so passes never overlap
     sch.add_job(autopilot_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
@@ -277,6 +292,10 @@ def main(argv=None):
     p = sub.add_parser("autopilot", help="run one Autopilot pass now (exits, limits, entries)")
     p.add_argument("--status", action="store_true", help="only print the P&L summary")
     sub.add_parser("lab", help="backtest the Autopilot strategies after charges and record pass/fail")
+    p = sub.add_parser("ml", help="Kamao's own learned models: status | train | export")
+    p.add_argument("action", choices=["status", "train", "export", "lab-rows"])
+    p.add_argument("--group", choices=["swing", "intraday", "btst", "ishort"])
+    p.add_argument("--out", help="CSV path for export")
     p = sub.add_parser("recommend")
     p.add_argument("--mode", choices=["swing", "intraday", "btst"], default="swing",
                    help="swing = short + long term (pre-market/evening); intraday = day trade; btst = buy today, sell tomorrow")
@@ -363,6 +382,23 @@ def main(argv=None):
         from ..decide import refit_all
         for g, m in refit_all().items():
             print(f"decision model {g:<9} {m.get('note')}  (closed ideas: {m.get('n')}, Brier: {m.get('brier', '-')})")
+    elif a.cmd == "ml":
+        from .. import learn_ml
+        groups = [a.group] if a.group else list(learn_ml.GROUPS)
+        if a.action == "lab-rows":
+            print(learn_ml.refresh_lab())
+        elif a.action == "export":
+            for g in groups:
+                path = a.out or f"kamao-ml-{g}.csv"
+                print(f"{g}: {learn_ml.export(g, path)} rows -> {path}")
+        elif a.action == "train":
+            for g in groups:
+                r = learn_ml.train(g)
+                print(f"{g:<9} {r.get('why') or r.get('note')}  (rows {r.get('n')}, live {r.get('n_live')})")
+        else:
+            for g, st in learn_ml.status().items():
+                print(f"{g:<9} " + ("; ".join(f"{k}: {v.get('file')} ({v.get('why') or ''})" for k, v in st.items())
+                                    or "no model yet"))
     elif a.cmd == "recommend" and a.mode != "swing":
         from ..intraday import run as live_scan
         out = live_scan(a.mode, use_llm=not a.no_llm)

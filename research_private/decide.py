@@ -74,6 +74,7 @@ class Verdict:
     model: str
     kelly: float
     explore: bool = False          # paper-only: non-negative EV, so paper keeps learning while live waits for an edge
+    probes: dict = field(default_factory=dict)   # every model's P(win) for the log: prior_p, ml_p, shadow_p
 
 
 # ------------------------------------------------------------------ evidence
@@ -250,26 +251,41 @@ def judge(ev: Evidence, entry: float, stop: float, target: float | None, group: 
     else:
         rr = ev.feats.get("rr") or 1.5
     base = base if base is not None else base_rate(group)[0]
+    probes = {"prior_p": prior_p(ev, group, base)}
     if model and model.get("use"):
         p, how = predict(model, ev.feats), "fitted"
     else:
-        p, how = prior_p(ev, group, base), "prior"
+        p, how = probes["prior_p"], "prior"
+    try:                                                     # Kamao's own learned model (learn_ml.py)
+        from . import learn_ml
+        ml = learn_ml.p_win(group, ev.feats)
+        shadow = learn_ml.p_win(group, ev.feats, "challenger")
+    except Exception:
+        ml = shadow = None
+    if shadow is not None:
+        probes["shadow_p"] = shadow
+    if ml is not None:                                       # the model in use beat the rest on unseen live ideas
+        probes["ml_p"] = ml
+        p, how = ml, "ml"
     c = cost_r(group, entry, stop)
     be = (1 + c) / (rr + 1)                                   # P(win) where EV = 0
     exp_v = p * rr - (1 - p) - c
     kelly = max(0.0, p - (1 - p) / max(rr, 0.1))
     if ev.feats.get("ai_avoid"):
-        return Verdict(p, exp_v, c, be, False, "an AI reviewer said avoid", how, kelly)
-    explore = exp_v >= 0
-    tag = " (paper only)" if explore else ""
-    if p < be + MARGIN:
-        return Verdict(p, exp_v, c, be, False, f"P(win) {p:.0%} is not {MARGIN:.0%} above break-even {be:.0%}{tag}",
-                       how, kelly, explore)
-    if exp_v < MIN_EV:
-        return Verdict(p, exp_v, c, be, False, f"expected value {exp_v:+.2f} R is under +{MIN_EV:.2f} R{tag}", how, kelly,
-                       explore)
-    return Verdict(p, exp_v, c, be, True, f"P(win) {p:.0%} vs break-even {be:.0%}; EV {exp_v:+.2f} R", how, kelly)
-
+        v = Verdict(p, exp_v, c, be, False, "an AI reviewer said avoid", how, kelly)
+    else:
+        explore = exp_v >= 0
+        tag = " (paper only)" if explore else ""
+        if p < be + MARGIN:
+            v = Verdict(p, exp_v, c, be, False, f"P(win) {p:.0%} is not {MARGIN:.0%} above break-even {be:.0%}{tag}",
+                        how, kelly, explore)
+        elif exp_v < MIN_EV:
+            v = Verdict(p, exp_v, c, be, False, f"expected value {exp_v:+.2f} R is under +{MIN_EV:.2f} R{tag}", how,
+                        kelly, explore)
+        else:
+            v = Verdict(p, exp_v, c, be, True, f"P(win) {p:.0%} vs break-even {be:.0%}; EV {exp_v:+.2f} R", how, kelly)
+    v.probes = {k: round(x, 4) for k, x in probes.items()}
+    return v
 
 # ------------------------------------------------------------------ learning from closed ideas
 DECIDE_AT = {"short": dt.time(9, 25), "long": dt.time(9, 25), "intraday": dt.time(10, 30), "btst": dt.time(15, 20),
@@ -378,7 +394,8 @@ def record(day: dt.date, style: str, rec, ev: Evidence, v: Verdict, taken: bool)
         row.p, row.ev, row.cost_r, row.breakeven, row.model = round(v.p, 4), round(v.ev, 3), round(v.cost_r, 3), round(v.breakeven, 4), v.model
         row.taken = bool(row.taken or taken)
         row.reason = v.reason[:200]
-        row.evidence = {"features": {k: round(x, 4) for k, x in ev.feats.items()}, "notes": ev.notes[:6]}
+        row.evidence = {"features": {k: round(x, 4) for k, x in ev.feats.items()}, "notes": ev.notes[:6],
+                        **(v.probes or {})}
         s.commit()
 
 
