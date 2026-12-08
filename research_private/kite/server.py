@@ -477,13 +477,16 @@ async def chartink_hook(request: Request, key: str):
     return JSONResponse({"ok": True, "stocks": n, "rescan": rescan})
 
 
-LIVE_WINDOWS = {"intraday": (dt.time(9, 20), dt.time(14, 30)), "btst": (dt.time(14, 30), dt.time(15, 20))}
+LIVE_WINDOWS = {"intraday": (dt.time(9, 15), dt.time(14, 30)), "btst": (dt.time(14, 30), dt.time(15, 20))}
 RESCAN_GAP = 300                                             # seconds between alert-triggered live scans
+OPENING_END, OPENING_GAP = dt.time(9, 30), 45                # the opening minutes: rescan within 45 s, never drop
 
 
 def _chartink_rescan(mode: str, now: dt.datetime | None = None) -> str | None:
-    """A day-trade or BTST alert inside its window starts that live scan (background), at most every 5 minutes,
-    so the alert's stocks are analysed while the setup is fresh. Returns the mode started, if any."""
+    """A day-trade or BTST alert inside its window starts that live scan (background) so the alert's stocks are
+    analysed while the setup is fresh: at most every 5 minutes, or every 45 seconds in the opening minutes
+    (09:15-09:30), when an alert that arrives during a scan queues one more scan instead of being skipped.
+    Returns the mode started (or 'queued:<mode>'), if any."""
     mode = "intraday" if mode == "ishort" else mode            # day-trade shorts come out of the intraday scan
     if mode not in LIVE_WINDOWS:
         return None
@@ -491,13 +494,34 @@ def _chartink_rescan(mode: str, now: dt.datetime | None = None) -> str | None:
     start, end = LIVE_WINDOWS[mode]
     if t.weekday() >= 5 or not (start <= t.time() <= end):
         return None
+    opening = mode == "intraday" and t.time() < OPENING_END
+    gap = OPENING_GAP if opening else RESCAN_GAP
     with _SCAN_LOCK:
         st = _SCANS[mode]
-        if st["running"] or (st["started"] and time.time() - st["started"] < RESCAN_GAP):
-            return None
+        wait = gap - (time.time() - st["started"]) if st["started"] else 0
+        if st["running"] or wait > 0:
+            if not opening:
+                return None
+            if st.get("queued"):
+                return f"queued:{mode}"
+            st["queued"] = True
+            if not st["running"]:                            # finished recently: run again once the gap is up
+                timer = __import__("threading").Timer(max(wait, 1), _queued_scan, args=(mode,))
+                timer.daemon = True
+                timer.start()
+            return f"queued:{mode}"
         st.update(running=True, started=time.time(), error=None)
         __import__("threading").Thread(target=_run_scan, args=(mode,), daemon=True).start()
     return mode
+
+
+def _queued_scan(mode: str) -> None:
+    with _SCAN_LOCK:
+        st = _SCANS[mode]
+        if st["running"] or not st.get("queued"):
+            return
+        st.update(running=True, started=time.time(), error=None, queued=False)
+    _run_scan(mode)
 
 
 _STATIC = Path(__file__).resolve().parents[1] / "static"
@@ -688,6 +712,8 @@ def _run_scan(mode: str = "swing"):
         st["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
         st["running"], st["finished"] = False, time.time()
+        if st.get("queued"):                                 # an opening alert arrived while this scan ran
+            __import__("threading").Thread(target=_queued_scan, args=(mode,), daemon=True).start()
 
 
 @app.get("/recommendations", response_class=HTMLResponse)
