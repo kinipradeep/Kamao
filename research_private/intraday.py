@@ -383,11 +383,46 @@ def ai_review(recs: list[dict], mode: str, now: dt.datetime) -> None:
                 log.warning("%s review failed for %s: %s", prov.id, rec["symbol"], e)
 
 
+def _trim(chartink: dict[str, list[str]] | None, scores: dict[str, float]) -> dict[str, list[str]] | None:
+    """A scan named '... top4' keeps only its 4 stocks with the best Kamao score (stocks that didn't qualify at
+    all rank last); the rest lose that scan as a setup (they can still qualify on their own setups)."""
+    from .chartink import top_n as cap
+    if not chartink:
+        return chartink
+    keep: dict[str, set[str]] = {}
+    for scan in {sc for names in chartink.values() for sc in names}:
+        n = cap(scan)
+        if n:
+            syms = sorted((s for s, names in chartink.items() if scan in names),
+                          key=lambda s: (-scores.get(s, float("-inf")), s))
+            keep[scan] = set(syms[:n])
+    return {s: [sc for sc in names if sc not in keep or s in keep[sc]] for s, names in chartink.items()}
+
+
 def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: dt.datetime,
           sents: dict, events: dict, gov: dict, weights: dict, sizing: tuple, top_n: int = TOP_N,
           chartink: dict[str, list[str]] | None = None, shorts: dict | None = None) -> list[dict]:
     """chartink: {symbol: [scan names]} from today's Chartink alerts for this mode; each scan counts as a setup.
-    shorts: for the day-trade scan, {"weak": bool, "fno": set} -> the short list is written into shorts["recs"]."""
+    shorts: for the day-trade scan, {"weak": bool, "fno": set} -> the short list is written into shorts["recs"].
+    A scan with a 'topN' cap (chartink.top_n) is first scored in full, then only its N best stocks keep it."""
+    from .chartink import top_n as cap
+    args = (quotes, daily, mode, now, sents, events, gov, weights, sizing)
+    ck_short = (shorts or {}).get("chartink")
+    if any(cap(sc) for d in (chartink or {}, ck_short or {}) for names in d.values() for sc in names):
+        probe = {**shorts, "short_top_n": 10 ** 6} if shorts is not None else None
+        first = _build(*args, top_n=10 ** 6, chartink=chartink, shorts=probe)
+        chartink = _trim(chartink, {r["symbol"]: r["score"] for r in first})
+        if shorts is not None and ck_short:
+            trimmed = {**shorts, "chartink": _trim(ck_short, {r["symbol"]: r["score"] for r in probe.get("recs", [])})}
+            out = _build(*args, top_n=top_n, chartink=chartink, shorts=trimmed)
+            shorts["recs"] = trimmed.get("recs", [])           # the caller reads the short list from its own dict
+            return out
+    return _build(*args, top_n=top_n, chartink=chartink, shorts=shorts)
+
+
+def _build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: dt.datetime,
+           sents: dict, events: dict, gov: dict, weights: dict, sizing: tuple, top_n: int = TOP_N,
+           chartink: dict[str, list[str]] | None = None, shorts: dict | None = None) -> list[dict]:
     from .chartink import setup_key
     from .trading import size_position
     slot = slot_of(now) if mode == "intraday" else "open"
@@ -407,6 +442,7 @@ def build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now: 
     rs = pd.Series({x["symbol"]: x["ret_3m"] for x in feats}).rank(pct=True)
     if shorts is not None:
         shorts["recs"] = build_shorts(feats, rs, sents, events, gov, weights, sizing, shorts.get("fno"),
+                                      top_n=shorts.get("short_top_n", SHORT_TOP_N),
                                       chartink=shorts.get("chartink"), slot=slot, at=at) if shorts.get("weak") else []
     equity, risk_pct, max_value, held = sizing
     out = []

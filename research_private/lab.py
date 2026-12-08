@@ -28,6 +28,10 @@ target, the stop tightens from +1R. Real money trails only where that version pa
   intraday_late_short_<slot>  15-minute candles: a bar closing at a new high (low) of the day, >= 1% up (down) on
                               the day, above (below) VWAP on above-average volume; stop at VWAP (max 1.5%), 2R,
                               out at 15:15. The Autopilot uses real money on a later slot only if its test passed.
+  intraday_open_inside        3-minute candles: the 09:18 bar inside the 09:15 bar, then a bar starting before
+  intraday_open_inside_short  09:27 closes above (below) the 09:15 bar; entry at that close, stop the other side of
+                              the 09:15 bar (max 1.5%), 2R, out at 15:15. Gates real-money Autopilot entries before
+                              09:25 (Chartink opening scans); paper may enter them earlier regardless.
 """
 from __future__ import annotations
 import datetime as dt
@@ -374,6 +378,64 @@ def _run_orb_short(intraday: dict[str, pd.DataFrame], trail: bool = False) -> tu
     return ok, m
 
 
+OPEN_INSIDE, OPEN_INSIDE_SHORT = "intraday_open_inside", "intraday_open_inside_short"
+
+
+def run_open_inside(c3: dict[str, pd.DataFrame], side: str = "BUY", trail: bool = False) -> tuple[bool, dict]:
+    """Opening inside bar on 3-minute candles, broken in the trade's direction before 09:27 (MIS charges)."""
+    short = side == "SELL"
+    trades = []
+    for sym, df in c3.items():
+        d = df.sort_values("date").copy()
+        d["date"] = pd.to_datetime(d["date"])
+        if d.date.dt.tz is not None:
+            d["date"] = d.date.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+        d["day"] = d.date.dt.date
+        for day, g in d.groupby("day"):
+            g = g.reset_index(drop=True)
+            if len(g) < 20 or g.date.iat[0].time() != dt.time(9, 15):
+                continue
+            mh, ml = float(g.high.iat[0]), float(g.low.iat[0])
+            if not (float(g.high.iat[1]) <= mh and float(g.low.iat[1]) >= ml):
+                continue
+            for k in range(2, len(g)):
+                if g.date.iat[k].time() >= dt.time(9, 27):
+                    break
+                c = float(g.close.iat[k])
+                if not ((c < ml) if short else (c > mh)):
+                    continue
+                stop = min(mh, c * 1.015) if short else max(ml, c * 0.985)
+                risk = abs(c - stop)
+                if risk <= 0:
+                    break
+                tgt = c - 2 * risk if short else c + 2 * risk
+                out, why = None, "time"
+                init_stop, best, vw = stop, c, _vwap(g)
+                for m in range(k + 1, len(g)):
+                    stop, best = _trail_step(trail, side, g, m, k, c, init_stop, stop, best, vw)
+                    hi, lo = float(g.high.iat[m]), float(g.low.iat[m])
+                    if (hi >= stop) if short else (lo <= stop):       # stop first if both fall in one bar
+                        out, why = stop, "stop" if stop == init_stop else "trail"
+                        break
+                    if not trail and ((lo <= tgt) if short else (hi >= tgt)):
+                        out, why = tgt, "target"
+                        break
+                    if g.date.iat[m].time() >= dt.time(15, 15):
+                        out = float(g.close.iat[m])
+                        break
+                out = out if out is not None else float(g.close.iat[-1])
+                trades.append({"symbol": sym, "date": pd.Timestamp(day), "entry": c, "exit": out, "reason": why,
+                               "net": costs.net_return(c, out, product="MIS", value=POSITION_VALUE, side=side),
+                               "r": ((c - out) if short else (out - c)) / risk})
+                break
+    if not trades:
+        return False, {"note": "no opening inside bars in the 3-minute candles yet (downloaded when you're logged in)"}
+    days = sorted({t["date"] for t in trades})
+    ok, m = split_judge(trades, days[int(len(days) * (1 - OOS_SHARE))])
+    m["symbols"] = len(c3)
+    return ok, m
+
+
 LATE_SLOTS = {"midday": (dt.time(11, 0), dt.time(13, 0)), "afternoon": (dt.time(13, 0), dt.time(14, 30))}
 
 
@@ -448,7 +510,8 @@ def late_name(slot: str, short: bool = False) -> str:
 
 STYLE = {"swing_breakout": "swing", "swing_pullback": "swing", "btst_strong_close": "btst",
          "momentum_6m": "momentum", "intraday_orb": "intraday", "intraday_orb_short": "intraday_short",
-         **{late_name(sl): "intraday" for sl in LATE_SLOTS}, **{late_name(sl, True): "intraday_short" for sl in LATE_SLOTS}}
+         **{late_name(sl): "intraday" for sl in LATE_SLOTS}, **{late_name(sl, True): "intraday_short" for sl in LATE_SLOTS},
+         OPEN_INSIDE: "intraday", OPEN_INSIDE_SHORT: "intraday_short"}
 
 
 # ------------------------------------------------------------------ run + gate
@@ -464,23 +527,24 @@ def load(symbols: list[str]) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | No
     return {s: frame(p, bench) for s, p in prices.items()}, bench
 
 
-def intraday_candles(symbols: list[str], kite=None, days: int = 150) -> dict[str, pd.DataFrame]:
+def intraday_candles(symbols: list[str], kite=None, days: int = 150, interval: str = "15minute") -> dict[str, pd.DataFrame]:
     from .kite.sync import candles, sync_history
     out = {}
     for sym in symbols:
         try:
             if kite is not None:
-                sync_history(kite, sym, "15minute", start=dt.date.today() - dt.timedelta(days=days))
-            df = candles(sym, "15minute")
+                sync_history(kite, sym, interval, start=dt.date.today() - dt.timedelta(days=days))
+            df = candles(sym, interval)
         except Exception as e:
-            log.info("15-minute candles %s: %s", sym, e)
+            log.info("%s candles %s: %s", interval, sym, e)
             continue
         if len(df) > 200:
             out[sym] = df
     return out
 
 
-def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, intraday=None) -> dict[str, dict]:
+def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, intraday=None,
+        three_min=None) -> dict[str, dict]:
     """Backtest every strategy and save the results. Returns {strategy: {"passed", "metrics"}}."""
     from .kite.store import LabResult, Session, init_db
     if frames is None:
@@ -509,6 +573,14 @@ def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, in
             for short in (False, True):
                 ok, m = run_late(intraday, sl, "SELL" if short else "BUY", trail=tr)
                 results[late_name(sl, short) + sfx] = {"passed": ok, "metrics": m}
+    if three_min is None:
+        liquid = sorted(frames, key=lambda s: -float(frames[s].value_cr.iat[-1] if len(frames[s]) else 0))[:40]
+        three_min = intraday_candles(liquid, kite, days=60, interval="3minute")
+    for tr in (False, True):
+        sfx = TRAIL if tr else ""
+        for name, side in ((OPEN_INSIDE, "BUY"), (OPEN_INSIDE_SHORT, "SELL")):
+            ok, m = run_open_inside(three_min, side, trail=tr)
+            results[name + sfx] = {"passed": ok, "metrics": m}
     init_db()
     with Session() as s:
         for name, r in results.items():

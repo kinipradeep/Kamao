@@ -57,6 +57,10 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   `intraday_orb_short` lab pass and the account's allow_short + max_short_value; the pot's short limits
   (short_risk_pct <= risk_per_trade_pct, max_shorts, short_exposure_pct, short_daily_loss_pct) are hard limits;
   every short gets an exchange-side BUY stop on fill.
+  Chartink opening scans (owner decision, Dec 2026): DT/DS alerts are analysed from 09:15 (queued, never dropped,
+  until 09:30); "topN"/"byHHMM" in the scan name cap its stocks by Kamao's score / ignore later alerts. The Autopilot
+  may enter a Chartink day-trade pick from 09:16 (other picks still from 09:25); before 09:25 real money needs the
+  `intraday_open_inside` (or `_short`) lab pass, else paper only.
   Rolling day-trade scan (owner decision, Dec 2026): every 10 min to 14:30, merges new picks into today's lists, tags
   each with its slot (open/midday/afternoon; setups learn per slot); live on a later slot only after its own
   `intraday_late_*` lab pass; later picks expire 30 min after the pick; same-day picks are scored only on bars after
