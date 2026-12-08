@@ -12,7 +12,10 @@ style trails real money only if the lab showed trailing beat its fixed exits aft
 """
 from __future__ import annotations
 
-COST = {"MIS": 0.0011, "CNC": 0.0038}     # round-trip costs as a share of price (costs.py, ~₹10k position)
+def _cost(product: str) -> float:
+    """Round-trip charges as a share of price (costs.py, ~₹10k position, your brokerage setting included)."""
+    from .costs import cost_pct
+    return cost_pct(product if product in ("MIS", "BTST") else "CNC")
 MIN_STEP = 0.001                           # don't move the broker's stop for less than 0.1% of the price
 
 
@@ -23,7 +26,7 @@ def level(side: str, entry: float, init_stop: float, best: float, cur_stop: floa
     r = abs(entry - init_stop)
     if r <= 0:
         return cur_stop
-    cost = COST.get(product, COST["CNC"])
+    cost = _cost(product)
     if side == "SELL":
         gain = entry - best
         new = cur_stop

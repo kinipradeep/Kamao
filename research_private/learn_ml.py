@@ -85,7 +85,8 @@ def lab_rows(group: str, frames: dict | None = None, bench: pd.DataFrame | None 
             trades = lab.simulate(d, spec["signal"](d), entry=spec["entry"], stop_fn=spec["stop"],
                                   target_r=spec["target_r"], hold=spec["hold"],
                                   exit_signal=spec["exit"](d) if "exit" in spec else None,
-                                  next_open_exit=spec.get("next_open_exit", False), symbol=sym)
+                                  next_open_exit=spec.get("next_open_exit", False), symbol=sym,
+                                  product=spec.get("product", "CNC"))
             if not trades:
                 continue
             at = d.set_index("date")

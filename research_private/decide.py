@@ -39,7 +39,7 @@ log = logging.getLogger("decide")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 GROUPS = {"short": "swing", "long": "swing", "intraday": "intraday", "btst": "btst", "ishort": "ishort"}
 ARM_PREFIX = {"short": "scan", "long": "scan", "intraday": "intraday", "btst": "btst", "ishort": "ishort"}
-COST_PCT = {"intraday": 0.0011, "swing": 0.0038, "btst": 0.0038, "ishort": 0.0011}   # round trip on ~₹10k, + slippage
+COST_PRODUCT = {"intraday": "MIS", "swing": "CNC", "btst": "BTST", "ishort": "MIS"}   # charges come from costs.py
 SHORT_HORIZONS = {"ishort"}                                           # intraday shorts: evidence read the other way
 SLIP = 0.001
 MARGIN, MIN_EV = 0.05, 0.10
@@ -239,7 +239,8 @@ def prior_p(ev: Evidence, group: str, base: float) -> float:
 
 def cost_r(group: str, entry: float, stop: float) -> float:
     risk = max(abs(entry - stop) / entry, 1e-4)
-    return (COST_PCT[group] + SLIP) / risk
+    from .costs import cost_pct
+    return (cost_pct(COST_PRODUCT.get(group, "CNC")) + SLIP) / risk
 
 
 def judge(ev: Evidence, entry: float, stop: float, target: float | None, group: str,

@@ -23,3 +23,10 @@ def _no_fill_wait(monkeypatch):
     """Manual confirms poll the broker for a few seconds for the fill; the fakes answer at once."""
     from research_private import trading
     monkeypatch.setattr(trading, "FILL_WAIT_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _published_brokerage(monkeypatch):
+    """Most tests check mechanics on Zerodha's published rule; tests of the per-order setting clear these."""
+    monkeypatch.setenv("BROKERAGE_MIS_PER_ORDER", "zerodha")
+    monkeypatch.setenv("BROKERAGE_BTST_PER_ORDER", "zerodha")

@@ -252,3 +252,19 @@ def test_screen_builder_validates_evaluates_and_backtests():
     lists = screens.run_active(frames)
     assert "Screen AP test screen" in lists
     screens.delete(sc.id)
+
+
+def test_brokerage_per_order_matches_the_contract_note(monkeypatch):
+    """Intraday and BTST are charged a flat brokerage per executed order (default Rs 20, buy and sell) + 18% GST."""
+    monkeypatch.delenv("BROKERAGE_MIS_PER_ORDER", raising=False)
+    monkeypatch.delenv("BROKERAGE_BTST_PER_ORDER", raising=False)
+    mis = costs.round_trip(10_000, 10_000, "MIS")
+    # 2 x Rs 20 + GST 18% on it, STT 0.025% sell = 2.5, stamp 0.3, txn ~0.61 (+GST), SEBI ~0.02
+    assert mis == pytest.approx(40 * 1.18 + 2.5 + 0.3 + 0.614 * 1.18 + 0.02, abs=0.1)
+    btst = costs.round_trip(10_000, 10_000, "BTST")
+    assert btst == pytest.approx(costs.round_trip(10_000, 10_000, "CNC") + 40 * 1.18, abs=0.05)
+    assert costs.product_for("btst", "CNC") == "BTST" and costs.product_for("swing", "CNC") == "CNC"
+    monkeypatch.setenv("BROKERAGE_MIS_PER_ORDER", "zerodha")             # the published rule: 0.03% or Rs 20
+    assert costs.round_trip(10_000, 10_000, "MIS") == pytest.approx(mis - 34 * 1.18, abs=0.1)
+    monkeypatch.setenv("BROKERAGE_BTST_PER_ORDER", "zerodha")
+    assert costs.round_trip(10_000, 10_000, "BTST") == pytest.approx(costs.round_trip(10_000, 10_000, "CNC"))

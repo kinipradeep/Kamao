@@ -35,7 +35,9 @@ def test_more_independent_evidence_raises_p_win_and_ai_avoid_vetoes():
     p_rich = decide.judge(rich, 100, 95, 110, "swing", base=0.42)
     assert p_rich.p > p_plain.p + 0.1 and p_rich.take and p_rich.ev > p_plain.ev
     # break-even includes Zerodha costs: 5% risk, ~0.48% costs -> ~0.1 R
-    assert p_rich.cost_r == pytest.approx(0.0048 / 0.05) and p_rich.breakeven == pytest.approx((1 + 0.096) / 3, abs=1e-3)
+    from research_private import costs
+    c = (costs.cost_pct("CNC") + decide.SLIP) / 0.05                  # swing: delivery charges + slippage over 5% risk
+    assert p_rich.cost_r == pytest.approx(c) and p_rich.breakeven == pytest.approx((1 + c) / 3, abs=1e-3)
     veto = decide.judge(decide.gather(rec(p_up=0.7, llm={"a": {"verdict": "avoid"}}), rich_ctx), 100, 95, 110, "swing", base=0.42)
     assert not veto.take and not veto.explore and "avoid" in veto.reason
 

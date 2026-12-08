@@ -13,7 +13,8 @@ from tests.test_autopilot import DAY, FakeKite, at, reco, world  # noqa: F401  (
 def test_the_stop_only_tightens_breakeven_at_1r_then_follows():
     lv = lambda best, cur=98.0, **k: trail.level("BUY", 100.0, 98.0, best, cur, "MIS", **k)
     assert lv(101.9) == 98.0                                         # under 1R: unchanged
-    assert lv(102.0) == pytest.approx(100.11)                        # 1R: breakeven plus costs
+    from research_private import costs
+    assert lv(102.0) == pytest.approx(100.0 * (1 + costs.cost_pct("MIS")))   # 1R: breakeven plus costs
     assert lv(103.0, bar_low=102.2, vwap=101.5) == pytest.approx(102.2)   # 1.5R+: last 15-min low / VWAP
     assert lv(103.0) == pytest.approx(101.0)                         # no bars: 1R behind the best price
     assert lv(103.0, cur=102.8, bar_low=102.2) == 102.8              # never loosens
