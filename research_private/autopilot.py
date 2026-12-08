@@ -161,9 +161,10 @@ def _short(p) -> bool:
 
 def _pnl(p, price: float) -> tuple[float, float]:
     """(gross, charges) for closing p at price; a short sold at entry and buys back at price."""
+    prod = costs.product_for(p.style, p.product)
     if _short(p):
-        return (p.entry - price) * p.qty, costs.round_trip(price * p.qty, p.entry * p.qty, p.product)
-    return (price - p.entry) * p.qty, costs.round_trip(p.entry * p.qty, price * p.qty, p.product)
+        return (p.entry - price) * p.qty, costs.round_trip(price * p.qty, p.entry * p.qty, prod)
+    return (price - p.entry) * p.qty, costs.round_trip(p.entry * p.qty, price * p.qty, prod)
 
 
 def unrealized(mode: str, ltp: dict[str, float], shorts_only: bool = False) -> float:

@@ -182,7 +182,7 @@ DAILY = {
         exit=lambda d: d.close > d.sma5,
         stop=lambda d, s, e: _cap(e - 2 * float(d.atr.iat[s]), e, 0.08)),
     "btst_strong_close": dict(
-        style="btst", entry="close", target_r=None, hold=1, next_open_exit=True,
+        style="btst", entry="close", target_r=None, hold=1, next_open_exit=True, product="BTST",
         signal=lambda d: (d.chg_pct >= 2) & (d.close_in_range >= 0.85) & (d.vol_ratio >= 1.5) & (d.close > d.sma20),
         stop=lambda d, s, e: _cap(min(float(d.low.iat[s]), e - float(d.atr.iat[s])), e, 0.04)),
 }
@@ -195,7 +195,8 @@ def run_daily(name: str, frames: dict[str, pd.DataFrame], signal_override=None, 
         sig = (signal_override or spec["signal"])(d)
         trades += simulate(d, sig, entry=spec["entry"], stop_fn=spec["stop"], target_r=spec["target_r"],
                            hold=spec["hold"], exit_signal=spec["exit"](d) if "exit" in spec else None,
-                           next_open_exit=spec.get("next_open_exit", False), symbol=sym, trail=trail)
+                           next_open_exit=spec.get("next_open_exit", False), symbol=sym, trail=trail,
+                           product=spec.get("product", "CNC"))
     dates = sorted({x for d in frames.values() for x in d.date})
     if not dates:
         return False, {"note": "no data"}
