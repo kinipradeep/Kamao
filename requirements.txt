@@ -16,6 +16,7 @@ anthropic>=0.40
 python-dotenv>=1.0
 openpyxl>=3.1
 scikit-learn>=1.4
+lightgbm>=4.3
 kiteconnect>=5.0
 tabulate>=0.9
 pytest>=8
