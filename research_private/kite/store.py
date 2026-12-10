@@ -274,6 +274,17 @@ class Recommendation(Base):
     __table_args__ = (UniqueConstraint("run_on", "horizon", "symbol"),)
 
 
+class MarketSeries(Base):
+    """Daily closes of market-context series Kite has as futures (MCX commodities, USDINR), stitched continuously.
+    NSE indices (NIFTY 50, NIFTY BANK, sectors, INDIA VIX) are ordinary daily candles in kite_candles."""
+    __tablename__ = "market_series"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(24), index=True)
+    day: Mapped[dt.date] = mapped_column(Date, index=True)
+    close: Mapped[float] = mapped_column(Float)
+    __table_args__ = (UniqueConstraint("name", "day"),)
+
+
 class LabResult(Base):
     """One backtest of one strategy (after Zerodha charges and slippage). The newest per strategy decides
     whether the Autopilot may use real money on it."""

@@ -9,6 +9,10 @@ Evidence gathered for each candidate (all private, all point-in-time)
   * track record: every setup ("arm") the pick belongs to, with its real results so far (shrunk towards zero
     until it has enough closed ideas; when learning, only results known before that day are used)
   * market regime (NIFTY vs its 200-day average)
+  * market context (market.py): indices, VIX, the stock's sector, commodities / USDINR through the stock's own betas,
+    spillover (what its drivers' moves implied vs what it did), fundamentals score and news sentiment. The hand-set
+    prior gives these no weight; the fitted and learned models may use them (learn_ml keeps a group only while it
+    improves out-of-sample results)
 
 From that it estimates P(win) = P(the plan makes money after Zerodha charges), then
   expected value (in R, i.e. multiples of the amount risked) = P(win) x reward:risk - (1 - P(win)) - costs in R
@@ -46,8 +50,10 @@ MARGIN, MIN_EV = 0.05, 0.10
 MIN_FIT = 150
 SHRINK_N = 20                                                         # arm results count fully after ~20 ideas
 BASE_PRIOR = {"swing": 0.42, "intraday": 0.38, "btst": 0.45, "ishort": 0.35}   # before any history (rr 1.5-2 break-even 0.33-0.40)
-FEATURES = ["score", "rr", "p_up", "n_setups", "confluence", "ai_take", "ai_avoid", "arm_edge", "flags", "rel_vol",
-            "rs", "atr_pct", "regime_ok"]
+BASE_FEATURES = ["score", "rr", "p_up", "n_setups", "confluence", "ai_take", "ai_avoid", "arm_edge", "flags",
+                 "rel_vol", "rs", "atr_pct", "regime_ok"]
+from .market import FEATURES as CONTEXT_FEATURES, GROUPS as CONTEXT_GROUPS  # noqa: E402
+FEATURES = BASE_FEATURES + CONTEXT_FEATURES
 # prior log-odds steps per unit of each (centred) feature; small on purpose
 PRIOR_W = {"score": 0.6, "p_up": 1.5, "n_setups": 0.10, "confluence": 0.18, "ai_take": 0.25, "ai_avoid": -0.8,
            "arm_edge": 0.8, "flags": -0.25, "rel_vol": 0.10, "rs": 0.30, "regime_ok": 0.15}
@@ -137,6 +143,11 @@ def context(day: dt.date, cutoff: dt.time | None = None, arms: dict | None = Non
             ctx["regime_ok"] = float(b.close.iat[-1] > b.close.tail(200).mean())
     except Exception:
         pass
+    try:
+        from .market import panel
+        ctx["panel"] = panel()
+    except Exception:
+        ctx["panel"] = None
     return ctx
 
 
@@ -195,6 +206,12 @@ def gather(rec, ctx: dict) -> Evidence:
              "rel_vol": math.log(max(float(rel), 0.1)) if rel else 0.0, "rs": rs,
              "atr_pct": float(f.get("atr_pct") or 0.0) / 10,
              "regime_ok": ctx["regime_ok"] if ctx["regime_ok"] is not None else 0.5}
+    try:
+        from .market import features as market_features
+        feats.update(market_features(rec.symbol, rec.run_on, f, ctx.get("panel")))
+    except Exception as e:
+        log.debug("market context %s: %s", rec.symbol, e)
+        feats.update({k: float("nan") for k in CONTEXT_FEATURES})
     if horizon in SHORT_HORIZONS:          # a short is helped by a low forecast, weak relative strength, a weak market
         feats["p_up"] = 1 - feats["p_up"]
         feats["rs"] = 1 - feats["rs"]
@@ -337,28 +354,39 @@ def fit(group: str, rows=None) -> dict:
     n = len(rows)
     if n < MIN_FIT:
         return {"group": group, "use": False, "n": n, "note": f"needs {MIN_FIT} closed ideas, has {n}"}
-    X = np.array([[r[0][k] for k in FEATURES] for r in rows], float)
+    X = np.array([[r[0].get(k, np.nan) for k in FEATURES] for r in rows], float)
     y = np.array([r[1] for r in rows], int)
     if len(set(y)) < 2:
         return {"group": group, "use": False, "n": n, "note": "all outcomes the same"}
     cut = int(n * 0.7)
-    mu, sd = X[:cut].mean(0), X[:cut].std(0) + 1e-9
-    clf = LogisticRegression(C=0.5, max_iter=500).fit((X[:cut] - mu) / sd, y[:cut])
-    p_fit = clf.predict_proba((X[cut:] - mu) / sd)[:, 1]
+    mu, sd = _moments(X[:cut])
+    clf = LogisticRegression(C=0.5, max_iter=500).fit(_z(X[:cut], mu, sd), y[:cut])
+    p_fit = clf.predict_proba(_z(X[cut:], mu, sd))[:, 1]
     base = (y[:cut].sum() + BASE_PRIOR[group] * 20) / (cut + 20)
     p_prior = [prior_p(Evidence("", "", rows[i][0]), group, base) for i in range(cut, n)]
     b_fit, b_prior, b_base = _brier(p_fit, y[cut:]), _brier(p_prior, y[cut:]), _brier([base] * (n - cut), y[cut:])
     use = b_fit < min(b_prior, b_base)
-    mu, sd = X.mean(0), X.std(0) + 1e-9                       # refit on everything for live use
-    clf = LogisticRegression(C=0.5, max_iter=500).fit((X - mu) / sd, y)
+    mu, sd = _moments(X)                                      # refit on everything for live use
+    clf = LogisticRegression(C=0.5, max_iter=500).fit(_z(X, mu, sd), y)
     return {"group": group, "use": bool(use), "n": n, "features": FEATURES, "mu": mu.tolist(), "sd": sd.tolist(),
             "coef": clf.coef_[0].tolist(), "intercept": float(clf.intercept_[0]),
             "brier": {"fitted": round(b_fit, 4), "prior": round(b_prior, 4), "base_rate": round(b_base, 4)},
             "note": "fitted model in use" if use else "fitted model did not beat the prior out of sample; prior in use"}
 
 
+def _moments(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    with np.errstate(all="ignore"):
+        mu, sd = np.nanmean(X, 0), np.nanstd(X, 0)
+    return np.nan_to_num(mu), np.nan_to_num(sd) + 1e-9
+
+
+def _z(X: np.ndarray, mu, sd) -> np.ndarray:
+    """Standardise; a missing input (NaN) sits at the average, i.e. adds nothing."""
+    return np.nan_to_num((X - np.asarray(mu)) / np.asarray(sd))
+
+
 def predict(model: dict, feats: dict) -> float:
-    x = (np.array([feats[k] for k in model["features"]], float) - np.array(model["mu"])) / np.array(model["sd"])
+    x = _z(np.array([feats.get(k, np.nan) for k in model["features"]], float), model["mu"], model["sd"])
     return _sig(float(np.dot(model["coef"], x) + model["intercept"]))
 
 
@@ -395,7 +423,7 @@ def record(day: dt.date, style: str, rec, ev: Evidence, v: Verdict, taken: bool)
         row.p, row.ev, row.cost_r, row.breakeven, row.model = round(v.p, 4), round(v.ev, 3), round(v.cost_r, 3), round(v.breakeven, 4), v.model
         row.taken = bool(row.taken or taken)
         row.reason = v.reason[:200]
-        row.evidence = {"features": {k: round(x, 4) for k, x in ev.feats.items()}, "notes": ev.notes[:6],
+        row.evidence = {"features": {k: round(x, 4) for k, x in ev.feats.items() if x == x}, "notes": ev.notes[:6],
                         **(v.probes or {})}
         s.commit()
 
