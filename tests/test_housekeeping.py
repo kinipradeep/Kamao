@@ -120,3 +120,37 @@ def test_members_site_cleanup(monkeypatch):
         assert s.query(User).filter_by(email="hkkeep@x.in").count() == 1                     # accounts kept
         assert s.query(Consent).join(User, User.id == Consent.user_id).filter(User.email == "hkkeep@x.in").count() == 1
         assert s.query(AgentRun).filter_by(agent="housekeeping").count() >= 1                # shows in Admin
+
+
+def test_old_model_files_and_15_minute_candles(tmp_path, monkeypatch):
+    import json
+    from research_private import housekeeping as hk
+    from research_private.kite import settings
+    monkeypatch.setattr(settings, "PRIVATE_DIR", tmp_path)
+    d = tmp_path / "ml" / "swing"
+    d.mkdir(parents=True)
+    names = [f"model-202611{day:02d}-1730.txt" for day in range(1, 11)]
+    for n in names:
+        (d / n).write_text("tree")
+        (d / n).with_suffix(".json").write_text("{}")
+    (d / "registry.json").write_text(json.dumps({"champion": {"file": names[0]}, "challenger": {"file": names[-1]}}))
+    assert hk._old_models(dry_run=True) == 4 and len(list(d.glob("*.txt"))) == 10
+    assert hk._old_models(dry_run=False) == 4
+    left = {p.name for p in d.glob("*.txt")}
+    assert names[0] in left and set(names[-5:]) <= left and len(left) == 6          # in use + newest 5
+    assert not (d / names[1]).with_suffix(".json").exists()
+    now = dt.datetime.now(dt.timezone.utc)
+    base = now.replace(tzinfo=None)
+    with Session() as s:
+        s.query(Candle).filter(Candle.instrument_token.in_((9301, 9302))).delete(synchronize_session=False)
+        s.add_all([Candle(instrument_token=9301, interval="15minute", ts=base - dt.timedelta(days=d_), open=1, high=1,
+                          low=1, close=1, volume=1) for d_ in (120, 250)] +
+                  [Candle(instrument_token=9302, interval="3minute", ts=base - dt.timedelta(days=120), open=1, high=1,
+                          low=1, close=1, volume=1)])
+        s.commit()
+    hk.run(now=now)
+    with Session() as s:
+        assert s.query(Candle).filter_by(instrument_token=9301).count() == 1     # 120 days kept: the lab uses 150
+        assert s.query(Candle).filter_by(instrument_token=9302).count() == 0
+        s.query(Candle).filter_by(instrument_token=9301).delete()
+        s.commit()

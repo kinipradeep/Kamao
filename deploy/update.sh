@@ -20,7 +20,7 @@ echo "[kamao] backup first"
 ./ops/backup.sh || echo "[kamao] backup failed — continuing (check disk space)"
 echo "[kamao] updating code and settings"
 KAMAO_SKIP_CLONE=0 bash deploy/install.sh
-docker image prune -f >/dev/null
+bash ops/cleanup.sh | tail -1 || true          # old images / build cache from earlier updates
 echo "[kamao] update complete"
 if [[ "$ADMIN" == "ask" && -t 0 && -t 1 ]]; then
   read -rp "Set or change the admin accounts and passwords now? [y/N]: " ans

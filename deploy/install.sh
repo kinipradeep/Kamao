@@ -228,8 +228,30 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
+  log "Weekly disk clean-up on Sundays at 04:30 IST"
+  cat > /etc/systemd/system/kamao-cleanup.service <<EOF
+[Unit]
+Description=Kamao disk clean-up (unused Docker images, build cache, journal)
+After=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=$KAMAO_DIR
+ExecStart=$KAMAO_DIR/ops/cleanup.sh
+EOF
+  cat > /etc/systemd/system/kamao-cleanup.timer <<'EOF'
+[Unit]
+Description=Weekly Kamao disk clean-up
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
   systemctl daemon-reload
   systemctl enable --now kamao-backup.timer
+  systemctl enable --now kamao-cleanup.timer
+  chmod 755 "$KAMAO_DIR/ops/cleanup.sh"
+  ln -sf "$KAMAO_DIR/ops/cleanup.sh" /usr/local/bin/kamao-cleanup
   chmod 755 "$KAMAO_DIR/deploy/update.sh" "$KAMAO_DIR/deploy/breakglass.sh"   # runnable even if checked out without +x
   ln -sf "$KAMAO_DIR/deploy/update.sh" /usr/local/bin/kamao-update
   ln -sf "$KAMAO_DIR/deploy/breakglass.sh" /usr/local/bin/kamao-breakglass

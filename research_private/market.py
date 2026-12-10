@@ -58,7 +58,7 @@ def _near_future(rows: list[dict], name: str, today: dt.date) -> dict | None:
     return min(futs, key=lambda r: pd.Timestamp(r["expiry"])) if futs else None
 
 
-def sync(kite, years: int = 5, today: dt.date | None = None) -> dict[str, int]:
+def sync(kite, years: int = 3, today: dt.date | None = None) -> dict[str, int]:
     """Daily, after the close (and before the lab): index candles + continuous futures closes. Incremental."""
     from sqlalchemy import func, select
     from .kite.store import MarketSeries, Session, init_db
