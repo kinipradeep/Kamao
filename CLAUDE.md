@@ -68,6 +68,9 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   Trailing stops (`trail.py`, owner decision Dec 2026): a stop may only ever tighten; a style trails (paper and live) only
   if its lab `*_trail` test passed and beat fixed exits out of sample; the broker's stop is modified in place (never
   cancel-and-replace), audited, and left as it was if the broker refuses. Manual trades trail only when ticked.
+  Market context (`market.py`, owner decision Dec 2026): indices, VIX, sectors, MCX commodities, USDINR (Kite) +
+  spillover betas + fundamentals/news as decision inputs; point-in-time (closes before the decision day only); a group
+  stays in the learned model only if it improves unseen forecasts in every test block; inputs only, never limits.
   Learned model (`learn_ml.py`, owner decision Dec 2026): retrained nightly into a LightGBM text weights file per list
   (never pickle); point-in-time features only (lab rows leave AI/Chartink/forecast missing, never back-filled); it
   decides only after beating the model in use, the prior and the logistic model on >= 50 unseen live ideas, is

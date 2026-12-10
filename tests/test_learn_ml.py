@@ -56,7 +56,8 @@ def test_training_writes_a_weights_file_and_promotes_only_a_model_that_wins(mldi
     path = mldir / "ml" / "swing" / r["file"]
     assert path.exists() and path.read_text().startswith("tree")               # LightGBM text: no code inside
     meta = json.loads(path.with_suffix(".json").read_text())
-    assert meta["features"] == decide.FEATURES and meta["n_lab"] == 1500 and meta["metrics"]["n_test_live"] >= 50
+    assert meta["features"][:13] == decide.BASE_FEATURES and meta["n_lab"] == 1500 and meta["metrics"]["n_test_live"] >= 50
+    assert set(meta["feature_groups"]) == set(decide.CONTEXT_GROUPS)
     assert learn_ml.champion("swing")["file"] == r["file"]
     hi = dict.fromkeys(decide.FEATURES, 0.5) | {"atr_pct": 0.95}
     lo = dict.fromkeys(decide.FEATURES, 0.5) | {"atr_pct": 0.05}

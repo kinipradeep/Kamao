@@ -6,6 +6,11 @@ Every weekday evening (after the day's ideas are scored) and on Saturday (after 
        lab rows   (swing, btst) years of historical signals from the lab's rules on stored daily candles, with the
                   price/volume features only; the rest (AI verdicts, Chartink, forecast...) are left missing,
                   because they didn't exist then (LLMs are never back-tested: training-data leakage)
+     Both carry the market context (market.py): indices, VIX, sector, commodities / USDINR, spillover, fundamentals
+     and news. Lab rows get the price-based groups rebuilt point-in-time from stored closes; fundamentals and news
+     are left missing there (they weren't collected then)
+  1b. tests each context group on unseen data: the walk-forward Brier with all inputs vs with that group left out.
+     A group stays in the weights file only while leaving it out makes the forecast worse (the base 13 always stay)
   2. trains a small gradient-boosted model (LightGBM, shallow, regularised) walk-forward: train on the past, test on
      the next block, with a 10-day gap so no trade overlaps both; live rows weigh 3x lab rows, recent rows more
   3. calibrates its probabilities on the test blocks (Platt), because P(win) sizes trades
@@ -46,6 +51,7 @@ DEMOTE_AFTER = 40            # closed decisions since promotion before the watch
 PARAMS = dict(objective="binary", learning_rate=0.03, num_leaves=7, max_depth=3, min_data_in_leaf=40,
               feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1, lambda_l2=5.0, verbose=-1, seed=7)
 ROUNDS = 300
+KEEP_MARGIN = 0.001          # Brier a context group must save on unseen rows (and in every test block) to stay
 
 
 def _dir(group: str):
@@ -74,11 +80,16 @@ def lab_rows(group: str, frames: dict | None = None, bench: pd.DataFrame | None 
     if frames is None:
         from . import scanner
         frames, bench = lab.load(scanner.saved_universe()[:300])
+    from . import market
+    try:
+        pan = market.panel()
+    except Exception:
+        pan = pd.DataFrame()
     regime = None
     if bench is not None and len(bench):
         b = bench.sort_values("date").assign(date=lambda x: pd.to_datetime(x.date)).set_index("date").close
         regime = (b > b.rolling(200).mean()).astype(float)
-    out = []
+    out, ctx = [], {}
     for name in names:
         spec = lab.DAILY[name]
         for sym, d in frames.items():
@@ -90,6 +101,12 @@ def lab_rows(group: str, frames: dict | None = None, bench: pd.DataFrame | None 
             if not trades:
                 continue
             at = d.set_index("date")
+            if sym not in ctx:                 # market context per date, from closes up to that date only
+                try:
+                    cl = pd.Series(d.close.to_numpy(float), index=pd.to_datetime(d.date).dt.normalize())
+                    ctx[sym] = market.stock_frame(cl, pan) if len(pan.columns) else None
+                except Exception:
+                    ctx[sym] = None
             for t in trades:
                 day = pd.Timestamp(t["date"])
                 if day not in at.index:
@@ -98,7 +115,14 @@ def lab_rows(group: str, frames: dict | None = None, bench: pd.DataFrame | None 
                 r = r.iloc[-1] if isinstance(r, pd.DataFrame) else r
                 rs = r.get("rs_6m")
                 vr = r.get("vol_ratio")
+                mk = dict.fromkeys(market.FEATURES, np.nan)
+                sf = ctx.get(sym)
+                if sf is not None and day.normalize() in sf.index:
+                    row = sf.loc[day.normalize()]
+                    row = row.iloc[-1] if isinstance(row, pd.DataFrame) else row
+                    mk.update({k: float(v) for k, v in row.items() if pd.notna(v)})
                 out.append({
+                    **mk,
                     "score": np.nan, "rr": float(spec["target_r"] or 2.0), "p_up": np.nan, "n_setups": 1.0,
                     "confluence": np.nan, "ai_take": np.nan, "ai_avoid": np.nan, "arm_edge": np.nan, "flags": np.nan,
                     "rel_vol": math.log(max(float(vr), 0.1)) if pd.notna(vr) else np.nan,
@@ -176,27 +200,33 @@ def _apply_platt(raw, a, b):
     return 1 / (1 + np.exp(-(a * np.log(raw / (1 - raw)) + b)))
 
 
-def _train(df: pd.DataFrame, now: pd.Timestamp):
+def _cols(df: pd.DataFrame, feats: list[str]) -> pd.DataFrame:
+    return df.reindex(columns=feats).astype(float)
+
+
+def _train(df: pd.DataFrame, now: pd.Timestamp, feats: list[str] | None = None):
     import lightgbm as lgb
-    X = df[decide.FEATURES].astype(float)
-    ds = lgb.Dataset(X, df.y.astype(int), weight=_weights(df, now), feature_name=decide.FEATURES, free_raw_data=False)
+    feats = feats or decide.FEATURES
+    ds = lgb.Dataset(_cols(df, feats), df.y.astype(int), weight=_weights(df, now), feature_name=feats,
+                     free_raw_data=False)
     return lgb.train(PARAMS, ds, num_boost_round=ROUNDS)
 
 
-def walk_forward(df: pd.DataFrame, blocks: int = 3, test_share: float = 0.3) -> pd.DataFrame:
+def walk_forward(df: pd.DataFrame, blocks: int = 3, test_share: float = 0.3,
+                 feats: list[str] | None = None) -> pd.DataFrame:
     """Out-of-sample predictions on the last `test_share` of days, in `blocks` forward steps with an embargo."""
     days = np.sort(df.day.unique())
     start = days[int(len(days) * (1 - test_share))]
     edges = list(pd.to_datetime(np.array_split(days[days >= start], blocks)[i][0]) for i in range(blocks)) + \
         [pd.Timestamp(days[-1]) + pd.Timedelta(days=1)]
     preds = []
-    for lo, hi in zip(edges[:-1], edges[1:]):
+    for blk, (lo, hi) in enumerate(zip(edges[:-1], edges[1:])):
         train = df[df.day < lo - pd.Timedelta(days=EMBARGO_DAYS)]
         test = df[(df.day >= lo) & (df.day < hi)]
         if len(train) < MIN_TRAIN // 2 or train.y.nunique() < 2 or test.empty:
             continue
-        m = _train(train, lo)
-        preds.append(test.assign(raw=m.predict(test[decide.FEATURES].astype(float))))
+        m = _train(train, lo, feats)
+        preds.append(test.assign(raw=m.predict(_cols(test, feats or decide.FEATURES)), block=blk))
     return pd.concat(preds) if preds else pd.DataFrame()
 
 
@@ -206,12 +236,12 @@ def _baselines(test: pd.DataFrame, group: str) -> dict[str, float]:
     if live.empty:
         return {}
     base = float(live.y.mean())
-    prior = [decide.prior_p(decide.Evidence("", "", {k: r[k] for k in decide.FEATURES}), group,
+    prior = [decide.prior_p(decide.Evidence("", "", {k: r.get(k, np.nan) for k in decide.FEATURES}), group,
                             decide.BASE_PRIOR.get(group, 0.4)) for _, r in live.iterrows()]
     out = {"prior": _brier(prior, live.y), "base_rate": _brier([base] * len(live), live.y)}
     fitted = decide.models().get(group)
     if fitted and fitted.get("features"):
-        out["logistic"] = _brier([decide.predict(fitted, {k: r[k] for k in decide.FEATURES}) for _, r in live.iterrows()],
+        out["logistic"] = _brier([decide.predict(fitted, {k: r.get(k, np.nan) for k in decide.FEATURES}) for _, r in live.iterrows()],
                                  live.y)
     return out
 
@@ -224,7 +254,8 @@ def train(group: str, df: pd.DataFrame | None = None, now: dt.datetime | None = 
     if len(df) < MIN_TRAIN or df.y.nunique() < 2:
         return {"group": group, "trained": False, "n": len(df), "n_live": n_live,
                 "note": f"needs {MIN_TRAIN} rows (live + lab), has {len(df)}"}
-    oos = walk_forward(df)
+    feats, groups = select_groups(df)
+    oos = walk_forward(df, feats=feats)
     if oos.empty:
         return {"group": group, "trained": False, "n": len(df), "n_live": n_live, "note": "not enough history to test"}
     a, b = _platt(oos.raw.to_numpy(), oos.y.to_numpy())
@@ -236,17 +267,51 @@ def train(group: str, df: pd.DataFrame | None = None, now: dt.datetime | None = 
     champ = champion(group)
     if champ and len(live):
         metrics["brier_live_champion"] = _brier(predict_file(champ, live), live.y)
-    model = _train(df, now_ts)                         # the file in use is trained on everything
+    model = _train(df, now_ts, feats)                  # the file in use is trained on everything
     stamp = now_ts.strftime("%Y%m%d-%H%M")
     path = _dir(group) / f"model-{stamp}.txt"
     model.save_model(str(path))
     meta = {"group": group, "file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "features": decide.FEATURES, "platt": [a, b], "trained_at": now_ts.isoformat(), "n": len(df),
+            "features": feats, "feature_groups": groups, "platt": [a, b], "trained_at": now_ts.isoformat(), "n": len(df),
             "n_live": n_live, "n_lab": int((df.source == "lab").sum()), "metrics": metrics}
     meta["promote"], meta["why"] = _should_promote(metrics)
     path.with_suffix(".json").write_text(json.dumps(meta, indent=1, default=float))
     _register(group, meta)
     return {**meta, "trained": True}
+
+
+def select_groups(df: pd.DataFrame) -> tuple[list[str], dict]:
+    """Which market-context groups earn their place: walk-forward Brier with every input vs without each group.
+    A group with no data is left out; one whose removal doesn't make the unseen forecast worse by KEEP_MARGIN is
+    dropped, and so is one that helps in some test blocks but not all of them. The 13 base inputs always stay."""
+    from .market import GROUPS
+    report, present = {}, {}
+    for g, cols in GROUPS.items():
+        cov = float(df.reindex(columns=cols).notna().any(axis=1).mean()) if len(df) else 0.0
+        present[g] = cov >= 0.05
+        report[g] = {"coverage": round(cov, 3), "kept": False}
+    full = decide.BASE_FEATURES + [c for g, cols in GROUPS.items() if present[g] for c in cols]
+    oos = walk_forward(df, feats=full)
+    if oos.empty or not any(present.values()):
+        for g in report:
+            report[g]["note"] = "no data yet" if not present[g] else "not enough history to test"
+        return decide.BASE_FEATURES, report
+    b_full = _brier(oos.raw, oos.y)
+    kept = []
+    for g, cols in GROUPS.items():
+        if not present[g]:
+            report[g]["note"] = "no data yet"
+            continue
+        wo = walk_forward(df, feats=[c for c in full if c not in cols])
+        b_wo = _brier(wo.raw, wo.y) if len(wo) else b_full
+        blocks = [(_brier(wo[wo.block == k].raw, wo[wo.block == k].y) - _brier(oos[oos.block == k].raw, oos[oos.block == k].y))
+                  for k in sorted(set(oos.block) & set(wo.block))]
+        keep = b_wo - b_full > KEEP_MARGIN and bool(blocks) and all(x > 0 for x in blocks)   # not one lucky stretch
+        report[g].update(kept=bool(keep), brier_with=round(b_full, 5), brier_without=round(b_wo, 5),
+                         note="improves unseen forecasts" if keep else "no improvement on unseen data")
+        if keep:
+            kept += cols
+    return decide.BASE_FEATURES + kept, report
 
 
 def _should_promote(m: dict) -> tuple[bool, str]:
@@ -358,7 +423,8 @@ def status() -> dict[str, dict]:
     for g in GROUPS:
         reg = registry(g)
         out[g] = {k: {x: reg[k].get(x) for x in ("file", "trained_at", "promoted_at", "n", "n_live", "n_lab", "why",
-                                                    "metrics", "demoted_at")} for k in ("champion", "challenger", "demoted")
+                                                    "metrics", "demoted_at", "feature_groups")}
+                  for k in ("champion", "challenger", "demoted")
                   if k in reg}
     return out
 

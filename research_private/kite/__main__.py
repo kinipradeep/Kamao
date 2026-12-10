@@ -185,12 +185,26 @@ def schedule():
         except Exception:
             logging.exception("trailing stops failed")
 
+    def market_job():
+        """Indices, VIX, sectors, MCX commodities and USDINR for the market context (needs today's login)."""
+        try:
+            if not auth.status()["logged_in"]:
+                return
+            from ..market import sync as market_sync
+            out = market_sync(get_client())
+            logging.info("market context: %s", {k: v for k, v in out.items() if v})
+        except Exception:
+            logging.exception("market context sync failed")
+
+    sch.add_job(market_job, "cron", day_of_week="mon-fri", hour=16, minute=5)          # after the close
+
     def lab_job():
         from ..lab import run as lab_run
         try:
             kite = get_client() if auth.status()["logged_in"] else None
         except Exception:
             kite = None
+        market_job()
         try:
             logging.info("lab: %s", {k: v["passed"] for k, v in lab_run(kite=kite).items()})
         except Exception:
@@ -292,6 +306,8 @@ def main(argv=None):
     p = sub.add_parser("autopilot", help="run one Autopilot pass now (exits, limits, entries)")
     p.add_argument("--status", action="store_true", help="only print the P&L summary")
     sub.add_parser("lab", help="backtest the Autopilot strategies after charges and record pass/fail")
+    p = sub.add_parser("market", help="market context (indices, VIX, sectors, commodities, USDINR): sync | status")
+    p.add_argument("action", choices=["sync", "status"])
     p = sub.add_parser("ml", help="Kamao's own learned models: status | train | export")
     p.add_argument("action", choices=["status", "train", "export", "lab-rows"])
     p.add_argument("--group", choices=["swing", "intraday", "btst", "ishort"])
@@ -382,6 +398,14 @@ def main(argv=None):
         from ..decide import refit_all
         for g, m in refit_all().items():
             print(f"decision model {g:<9} {m.get('note')}  (closed ideas: {m.get('n')}, Brier: {m.get('brier', '-')})")
+    elif a.cmd == "market":
+        from .. import market
+        if a.action == "sync":
+            print(market.sync(get_client()))
+        for name, st in market.status().items():
+            print(f"{name:20s} {st['days']:5d} days, last {st['last']}")
+        for h in market.health():
+            print(f"{'ok  ' if h['ok'] else 'LATE'} {h['feed']:28s} 24h {h.get('day')}  7d {h.get('week')}  last {h.get('last')}")
     elif a.cmd == "ml":
         from .. import learn_ml
         groups = [a.group] if a.group else list(learn_ml.GROUPS)

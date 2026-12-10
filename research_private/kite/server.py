@@ -1033,7 +1033,14 @@ def learning(request: Request, u: PrivateUser = Depends(admin_only)):
         ml = learn_ml.status()
     except Exception as e:
         ml = {"error": str(e)}
-    return render(request, "p_learning.html", u, arms=arms, lessons=lessons, stats=bot.stats(), ml=ml)
+    try:
+        from .. import market
+        mk, health = market.status(), market.health()
+    except Exception as e:
+        mk, health = {}, [{"feed": "Health check", "ok": False, "what": str(e)[:120]}]
+    from ..market import GROUPS as ctx_groups
+    return render(request, "p_learning.html", u, arms=arms, lessons=lessons, stats=bot.stats(), ml=ml, market=mk, health=health,
+                  groups=list(ctx_groups))
 
 
 @app.get("/captures", response_class=HTMLResponse)
