@@ -84,7 +84,7 @@ A weekly job (Sunday 03:10 / 03:40 IST) deletes data that's no longer useful. Ch
   - bulk/block deals and admin log: ~3 years.
 - **Private app:**
   - expired Zerodha sessions: 1 day;
-  - intraday candles: 90 days; daily candles: ~3 years;
+  - intraday candles: 90 days (15-minute: 200, which the lab uses); daily candles: ~3 years;
   - delisted stocks and their candles: 30 days after they leave Zerodha's list. This is skipped if the list itself is stale, so a long break from logging in can't wipe your prices.
   - portfolio snapshots: thinned to one a day after 30 days, deleted after 2 years;
   - news sentiment: 180 days;
@@ -92,7 +92,17 @@ A weekly job (Sunday 03:10 / 03:40 IST) deletes data that's no longer useful. Ch
   - recommendations: 400 days;
   - scored ideas and forecasts: 2 years;
   - postbacks: 2 years;
-  - AI lessons: the newest 300 are kept.
+  - AI lessons: the newest 300 are kept;
+  - learned-model weights files: those in use, in shadow and last demoted, plus the newest 5 per list.
+
+  The private database file is then compacted, so the freed space goes back to the disk.
+- **Server (Sunday 04:30 IST, `sudo kamao-cleanup`, also after every `kamao-update`):**
+  - Docker images that no container uses and that are older than 7 days, and Docker build cache older than 7 days;
+  - stopped containers;
+  - the system journal beyond 200 MB, and apt's package cache;
+  - backups older than 14 days.
+
+  It prints disk use before and after, and warns at 85% full. `sudo kamao-cleanup --dry-run` shows what it would remove. Docker volumes (the databases and private data) are never touched. Container logs are capped at 3 × 10 MB per service.
 - **Never deleted:** order audit, activity logs, people and accounts, Zerodha links, privacy consents, learned setup weights, and company facts (filings, events, people, financials).
 
 Every period can be changed with `RETAIN_<NAME>_DAYS` in kamao.env (names in `invplat/agents/housekeeping.py` and `research_private/housekeeping.py`).

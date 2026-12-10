@@ -3,7 +3,7 @@
 Deleted (defaults; override with RETAIN_<NAME>_DAYS in kamao.env):
   expired Zerodha / Dhan sessions (encrypted tokens now useless)   after 1 day
   latest-tick cache                                                 after 7 days
-  intraday candles (minute ... 60minute)                            after 90 days
+  intraday candles (minute ... 60minute)                            after 90 days (15-minute: 200, the lab uses 150)
   daily candles                                                     after 1100 days (~3 years; the models use 2)
   instruments no longer in Zerodha's list (delisted / renamed) and their candles    after 30 days
   portfolio snapshots: thinned to one per day after 30 days, deleted after 730 days
@@ -16,6 +16,8 @@ Deleted (defaults; override with RETAIN_<NAME>_DAYS in kamao.env):
   strategy-lab results                                              after 400 days
   Autopilot decision log (P(win), EV, evidence per candidate)       after 400 days
   AI lessons: only the newest 300 are kept
+  learned-model weights files: the ones in use / in shadow / last demoted, plus the newest 5 per list
+  the private SQLite file is compacted (VACUUM) after any clean-up, so the space goes back to the disk
 Never deleted: Autopilot trades (its P&L ledger), order audit, activity log, people/accounts, Zerodha account links, learned setup weights.
 """
 from __future__ import annotations
@@ -29,11 +31,12 @@ from .kite.store import (BrowserCapture, Candle, DecisionLog, DhanSession, LabRe
                          Recommendation, SentimentScore, Session, Snapshot, TradeIdea, engine, init_db)
 
 log = logging.getLogger("housekeeping")
-DEFAULTS = {"SESSIONS": 1, "TICKS": 7, "INTRADAY_CANDLES": 90, "DAILY_CANDLES": 1100, "DELISTED": 30,
+DEFAULTS = {"SESSIONS": 1, "TICKS": 7, "INTRADAY_CANDLES": 90, "CANDLES_15M": 200, "DAILY_CANDLES": 1100, "DELISTED": 30,
             "SNAPSHOT_THIN": 30, "SNAPSHOTS": 730, "SENTIMENT": 180, "CAPTURES": 120, "RECOMMENDATIONS": 400,
             "IDEAS_SCORED": 730, "IDEAS_UNSCORABLE": 400, "FORECASTS_SCORED": 730, "FORECASTS_UNSCORED": 60,
             "POSTBACKS": 730, "LAB": 400, "DECISIONS": 400}
 KEEP_LESSONS = 300
+KEEP_MODELS = 5
 
 
 def days(name: str) -> int:
@@ -63,8 +66,10 @@ def run(dry_run: bool = False, now: dt.datetime | None = None) -> dict:
         purge("expired_sessions", KiteSession, KiteSession.expires_at < _ago("SESSIONS", now))
         purge("expired_dhan_sessions", DhanSession, DhanSession.expires_at < _ago("SESSIONS", now))
         purge("tick_cache", LatestTick, LatestTick.at < _ago("TICKS", now))
-        purge("intraday_candles", Candle, Candle.interval != "day",
+        purge("intraday_candles", Candle, Candle.interval.not_in(("day", "15minute")),
               Candle.ts < _ago("INTRADAY_CANDLES", now).replace(tzinfo=None))
+        purge("candles_15m", Candle, Candle.interval == "15minute",
+              Candle.ts < _ago("CANDLES_15M", now).replace(tzinfo=None))
         purge("daily_candles", Candle, Candle.interval == "day", Candle.ts < naive - dt.timedelta(days=days("DAILY_CANDLES")))
 
         # delisted / renamed: only when the instrument list itself is fresh (a long Kite pause mustn't wipe data)
@@ -125,8 +130,39 @@ def run(dry_run: bool = False, now: dt.datetime | None = None) -> dict:
     if not dry_run:
         for p in files:
             p.unlink(missing_ok=True)
-        if engine.dialect.name == "sqlite" and sum(out.values()) > 10_000:
+    out["model_files"] = _old_models(dry_run)
+    if not dry_run and engine.dialect.name == "sqlite" and sum(out.values()) > 0:
+        try:
             with engine.connect() as c:                   # give the space back to the disk
                 c.execute(text("VACUUM"))
+        except Exception as e:                            # busy: next week
+            log.warning("VACUUM skipped: %s", e)
     log.info("housekeeping%s: %s", " (dry run)" if dry_run else "", out)
     return out
+
+
+def _old_models(dry_run: bool) -> int:
+    """Learned-model weights files no longer needed: keep those the registry points at and the newest KEEP_MODELS."""
+    import json
+    root = settings.PRIVATE_DIR / "ml"
+    n = 0
+    if not root.exists():
+        return 0
+    for d in [p for p in root.iterdir() if p.is_dir()]:
+        keep = set()
+        reg = d / "registry.json"
+        if reg.exists():
+            try:
+                keep = {m.get("file") for m in json.loads(reg.read_text()).values() if isinstance(m, dict)}
+            except ValueError:
+                continue                                  # unreadable registry: touch nothing
+        models = sorted(d.glob("model-*.txt"), key=lambda p: p.name, reverse=True)
+        keep |= {p.name for p in models[:KEEP_MODELS]}
+        for p in models:
+            if p.name in keep:
+                continue
+            n += 1
+            if not dry_run:
+                p.unlink(missing_ok=True)
+                p.with_suffix(".json").unlink(missing_ok=True)
+    return n

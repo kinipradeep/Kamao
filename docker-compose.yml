@@ -1,5 +1,10 @@
+x-logging: &logging   # container logs: at most 3 x 10 MB per service
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
 services:
   db:
+    logging: *logging
     image: postgres:16
     restart: unless-stopped
     environment:
@@ -11,6 +16,7 @@ services:
     healthcheck: {test: ["CMD-SHELL", "pg_isready -U invplat"], interval: 10s, retries: 5}
 
   web:
+    logging: *logging
     build: .
     restart: unless-stopped
     command: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips='*'
@@ -24,6 +30,7 @@ services:
     # not published: only Caddy can reach it, which is why trusting forwarded headers is safe
 
   worker:
+    logging: *logging
     build: .
     restart: unless-stopped
     command: python -m invplat.cli schedule
@@ -38,6 +45,7 @@ services:
   # Caddy reaches it, and serves it at https://PRIVATE_DOMAIN (password + authenticator code to enter).
   # Has its own SQLite DB; the public web service never sees it. Orders still leave from the VM's IPv4.
   research:
+    logging: *logging
     build: .
     restart: unless-stopped
     command: python -m research_private.kite serve
@@ -47,6 +55,7 @@ services:
     depends_on: {db: {condition: service_healthy}}
 
   research-scheduler:
+    logging: *logging
     build: .
     restart: unless-stopped
     command: python -m research_private.kite schedule
@@ -56,6 +65,7 @@ services:
     depends_on: {db: {condition: service_healthy}}
 
   caddy:
+    logging: *logging
     image: caddy:2
     restart: unless-stopped
     ports: ["80:80", "443:443"]
