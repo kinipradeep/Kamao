@@ -71,9 +71,11 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   Market context (`market.py`, owner decision Dec 2026): indices, VIX, sectors, MCX commodities, USDINR (Kite) +
   spillover betas + fundamentals/news as decision inputs; point-in-time (closes before the decision day only); a group
   stays in the learned model only if it improves unseen forecasts in every test block; inputs only, never limits.
-  Kamao Index (`kindex.py`, owner decision Dec 2026): 30 stocks, monthly rebuild + Friday exits, score-weighted,
-  paper always; Dhan orders ONLY as a basket the owner previews and confirms (no auto-execution), CNC limit orders
-  through trading.risk_problems + audit, sells only the index's own book (IndexHolding), never other holdings.
+  Kamao Index (`kindex.py`, owner decision Dec 2026): 30 stocks, daily scoring + exits + profit booking, monthly
+  rebuild, score-weighted, paper always; Dhan orders ONLY after the owner previews and confirms a basket. That one
+  confirm approves the day's block plan (owner decision): blocks are placed at their times as CNC limit orders,
+  never above the confirmed cap (buys) / below the floor (rebalance sells), unfilled remainder cancelled at 15:20,
+  never chased. Sells only the index's own book (IndexHolding), never other holdings; "Stop the plan" always works.
   Learned model (`learn_ml.py`, owner decision Dec 2026): retrained nightly into a LightGBM text weights file per list
   (never pickle); point-in-time features only (lab rows leave AI/Chartink/forecast missing, never back-filled); it
   decides only after beating the model in use, the prior and the logistic model on >= 50 unseen live ideas, is

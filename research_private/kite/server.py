@@ -806,6 +806,33 @@ def index_page(request: Request, u: PrivateUser = Depends(admin_only)):
                   msg=request.query_params.get("msg"))
 
 
+@app.get("/api/index/live")
+def index_live(u: PrivateUser = Depends(admin_only)):
+    from .. import kindex
+    return JSONResponse(kindex.live())
+
+
+@app.post("/index/stop")
+def index_stop(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    """Stop working today's plan: open blocks are cancelled at the next pass, nothing new is placed."""
+    check_csrf(request, token)
+    from .store import IndexExec
+    with Session() as s:
+        n = 0
+        for ex in s.query(IndexExec).filter(IndexExec.status.in_(("planned", "working"))):
+            ex.status, ex.note, n = "stopped", "stopped by you", n + 1
+            for b_ in ex.blocks:
+                if b_.get("status") == "open" and b_.get("order_id"):
+                    try:
+                        from .. import trading
+                        trading.client("dhan", ex.account_id, allow_orders=True).cancel_order(variety="regular",
+                                                                                            order_id=b_["order_id"])
+                    except Exception:
+                        pass
+        s.commit()
+    return RedirectResponse(f"/index?msg=Stopped+{n}+plans", 303)
+
+
 @app.post("/index/settings")
 def index_settings(request: Request, token: str = Form(""), capital: str = Form(""), size: str = Form(""),
                    mix: str = Form(""), w_momentum: str = Form(""), w_quality: str = Form(""), w_volume: str = Form(""),
@@ -886,7 +913,8 @@ def index_basket_confirm(request: Request, token: str = Form(""), basket: str = 
     from .. import kindex
     try:
         out = kindex.confirm_basket(u.id, basket)
-        msg = f"Sent {out['placed']} orders to Dhan" + (f"; {out['failed']} were rejected (see below)" if out["failed"] else "")
+        msg = (f"Planned: {out['planned']} stocks in {out['blocks']} blocks on {out['day'].strftime('%d %b')}. "
+               "Each block goes to Dhan at its time; progress below")
     except kindex.BasketRefused as e:
         msg = str(e)
     return RedirectResponse("/index?msg=" + quote_plus(msg[:300]), 303)

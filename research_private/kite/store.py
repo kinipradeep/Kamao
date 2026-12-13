@@ -278,11 +278,12 @@ class IndexState(Base):
     """Kamao's own index (kindex.py): settings, the paper book and the latest backtest (one row)."""
     __tablename__ = "index_state"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    capital: Mapped[float] = mapped_column(Float, default=500000.0)          # rupees the Dhan basket is sized to
+    capital: Mapped[float] = mapped_column(Float, default=200000.0)          # rupees the Dhan basket is sized to
     size: Mapped[int] = mapped_column(Integer, default=30)
     settings: Mapped[dict] = mapped_column(JSON, default=dict)               # weights, caps, bucket mix, cut-offs
     paper: Mapped[dict] = mapped_column(JSON, default=dict)                  # {"units": {sym: n}, "cash": x, "start": d}
     backtest: Mapped[dict | None] = mapped_column(JSON)
+    scores: Mapped[dict | None] = mapped_column(JSON)                        # today's scores: members + waiting list
     updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -308,6 +309,7 @@ class IndexNav(Base):
     day: Mapped[dt.date] = mapped_column(Date, unique=True)
     nav: Mapped[float] = mapped_column(Float)                                 # paper index, starts at 100
     bench: Mapped[float | None] = mapped_column(Float)                        # NIFTY 50 rebased to 100
+    benches: Mapped[dict | None] = mapped_column(JSON)                        # NIFTY 500, SENSEX, BSE 500 rebased
 
 
 class IndexHolding(Base):
@@ -319,19 +321,25 @@ class IndexHolding(Base):
     avg_price: Mapped[float] = mapped_column(Float, default=0.0)
 
 
-class IndexOrder(Base):
-    __tablename__ = "index_order"
+class IndexExec(Base):
+    """One stock's buy or sell for a confirmed basket, worked in blocks through the day: each block is a limit
+    order placed at its time, never above `cap` (buys) or below `floor` (sells); an unfilled block is cancelled
+    and its shares roll into the next. What's left at the end of the day is cancelled, not chased."""
+    __tablename__ = "index_exec"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     rebalance_id: Mapped[int | None] = mapped_column(Integer, index=True)
-    placed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    account_id: Mapped[int] = mapped_column(Integer)
+    owner_id: Mapped[int] = mapped_column(Integer)
+    day: Mapped[dt.date] = mapped_column(Date, index=True)
     symbol: Mapped[str] = mapped_column(String(32))
     side: Mapped[str] = mapped_column(String(4))
     qty: Mapped[int] = mapped_column(Integer)
-    price: Mapped[float | None] = mapped_column(Float)
-    order_id: Mapped[str | None] = mapped_column(String(40))
-    status: Mapped[str] = mapped_column(String(16), default="OPEN")          # OPEN / COMPLETE / REJECTED / ERROR
-    filled: Mapped[int] = mapped_column(Integer, default=0)
-    booked: Mapped[bool] = mapped_column(Boolean, default=False)              # added to IndexHolding
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    ref_price: Mapped[float] = mapped_column(Float)
+    cap: Mapped[float | None] = mapped_column(Float)          # highest buy price allowed
+    floor: Mapped[float | None] = mapped_column(Float)        # lowest sell price allowed (None: must exit)
+    blocks: Mapped[list] = mapped_column(JSON)                # [{at, qty, offset, order_id, status, filled, limit}]
+    status: Mapped[str] = mapped_column(String(12), default="planned")   # planned / working / done / partial / stopped
     note: Mapped[str | None] = mapped_column(String(300))
 
 

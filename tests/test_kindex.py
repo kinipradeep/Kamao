@@ -133,16 +133,16 @@ def test_basket_plan_sells_first_and_never_sells_more_than_owned():
 
 @pytest.fixture
 def fresh(monkeypatch):
-    from research_private.kite.store import (IndexHolding, IndexNav, IndexOrder, IndexRebalance, IndexState, Session,
+    from research_private.kite.store import (IndexExec, IndexHolding, IndexNav, IndexRebalance, IndexState, Session,
                                              init_db)
     init_db()
     with Session() as s:
-        for m in (IndexHolding, IndexNav, IndexOrder, IndexRebalance, IndexState):
+        for m in (IndexHolding, IndexNav, IndexExec, IndexRebalance, IndexState):
             s.query(m).delete()
         s.commit()
     yield
     with Session() as s:
-        for m in (IndexHolding, IndexNav, IndexOrder, IndexRebalance, IndexState):
+        for m in (IndexHolding, IndexNav, IndexExec, IndexRebalance, IndexState):
             s.query(m).delete()
         s.commit()
 
@@ -171,12 +171,16 @@ def test_proposal_paper_nav_and_weekly_only_on_exit(fresh):
 
 
 class FakeDhan:
-    def __init__(self, prices, held=None):
-        self.prices, self.held, self.placed = prices, held or {}, []
+    def __init__(self, prices, held=None, fill=True):
+        self.prices, self.held, self.placed, self.cancelled, self.fill = prices, held or {}, [], [], fill
 
     def quote(self, keys):
-        return {k: {"last_price": self.prices[k.split(":")[1]], "lower_circuit_limit": 1, "upper_circuit_limit": 1e9}
+        return {k: {"last_price": self.prices[k.split(":")[1]], "lower_circuit_limit": 1, "upper_circuit_limit": 1e9,
+                    "ohlc": {"close": self.prices[k.split(":")[1]] / 1.01}}
                 for k in keys if k.split(":")[1] in self.prices}
+
+    def ltp(self, keys):
+        return self.quote(keys)
 
     def holdings(self):
         return [{"tradingsymbol": s, "quantity": q} for s, q in self.held.items()]
@@ -188,41 +192,102 @@ class FakeDhan:
         self.placed.append(kw)
         return f"OID{len(self.placed)}"
 
+    def cancel_order(self, variety="regular", order_id=None):
+        self.cancelled.append(order_id)
+
     def order_history(self, order_id):
-        return [{"status": "COMPLETE", "filled_quantity": next(p["quantity"] for i, p in enumerate(self.placed, 1)
-                                                               if f"OID{i}" == order_id)}]
+        p = self.placed[int(order_id[3:]) - 1]
+        if order_id in self.cancelled:
+            return [{"status": "CANCELLED", "filled_quantity": 0}]
+        return [{"status": "COMPLETE" if self.fill else "OPEN", "filled_quantity": p["quantity"] if self.fill else 0}]
 
 
-def test_basket_preview_confirm_and_fill_booking(fresh, monkeypatch):
+def _dhan_account(monkeypatch):
     from research_private import trading
-    from research_private.kite.store import DhanAccount, IndexHolding, IndexOrder, IndexRebalance, Session
+    from research_private.kite.store import DhanAccount, IndexRebalance, Session
     with Session() as s:
         s.query(DhanAccount).filter(DhanAccount.owner_id == 4242).delete()
-        acct = DhanAccount(owner_id=4242, label="test", client_id="X", api_key="k", api_secret_enc="x", trading_enabled=True, max_order_value=1e7,
-                           max_orders_per_day=100, max_position_pct=100.0)
+        acct = DhanAccount(owner_id=4242, label="test", client_id="X", api_key="k", api_secret_enc="x", trading_enabled=True,
+                           max_order_value=1e7, max_orders_per_day=100, max_position_pct=100.0)
         s.add(acct)
         s.add(IndexRebalance(made_at=dt.datetime.now(dt.timezone.utc), asof=dt.date(2026, 12, 11), kind="manual",
                              members=[{"symbol": "AAA", "weight": 0.6}, {"symbol": "BBB", "weight": 0.4}],
                              changes={}, sectors=[], invested=1.0))
         s.commit()
+        aid = acct.id
     monkeypatch.setattr(trading, "orders_allowed", lambda broker="zerodha": True)
-    kindex.update(capital=100000.0)
-    k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
-    now = dt.datetime(2026, 12, 14, 5, 0, tzinfo=dt.timezone.utc)                  # 10:30 IST, market open
-    pv = kindex.preview_basket(4242, dhan_client=k, now=now)
-    assert not pv["problems"] and pv["token"] and [o["symbol"] for o in pv["orders"]] == ["AAA", "BBB"]
-    assert pv["orders"][0]["qty"] == 120 and pv["orders"][0]["price"] == pytest.approx(502.5)   # ₹60,000 / ₹500
+    monkeypatch.setattr(kindex.time, "sleep", lambda s: None)
+    return aid
+
+
+def at(h, m, day=14):
+    return dt.datetime(2026, 12, day, h, m, tzinfo=kindex.IST)
+
+
+def test_basket_is_planned_in_blocks_and_worked_through_the_day(fresh, monkeypatch):
+    from research_private.kite.store import DhanAccount, IndexExec, IndexHolding, Session
+    aid = _dhan_account(monkeypatch)
+    kindex.update(capital=200000.0)
+    k = FakeDhan({"AAA": 500.0, "BBB": 200.0}, fill=False)
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
+    assert not pv["problems"] and pv["token"] and pv["day"] == dt.date(2026, 12, 14) and pv["times"][0] == "09:45"
+    a = next(o for o in pv["orders"] if o["symbol"] == "AAA")
+    assert a["qty"] == 240 and len(a["blocks"]) == 4 and sum(b["qty"] for b in a["blocks"]) == 240
+    assert a["cap"] == pytest.approx(507.5) and a["floor"] is None                # buys: capped 1.5% above
+    assert [b["offset"] for b in a["blocks"]] == [-0.004, -0.003, -0.002, 0.003]   # patient, then cross
     out = kindex.confirm_basket(4242, pv["token"], dhan_client=k)
-    assert out == {"placed": 2, "failed": 0} and all(p["product"] == "CNC" and p["tag"] == "kamao-index" for p in k.placed)
-    with pytest.raises(kindex.BasketRefused):
-        kindex.confirm_basket(4242, pv["token"], dhan_client=k)                     # single use
-    assert kindex.poll_orders(dhan_client=k) == 2
+    assert out["planned"] == 2 and not k.placed                                    # nothing sent yet
+    assert kindex.execute_due(at(9, 30), {aid: k})["placed"] == 0                  # before the first block
+    assert kindex.execute_due(at(9, 46), {aid: k})["placed"] == 2
+    first = k.placed[0]
+    assert first["product"] == "CNC" and first["order_type"] == "LIMIT" and first["price"] <= 507.5
+    assert first["price"] == pytest.approx(498.0)                                  # 0.4% under 500
+    k.prices["AAA"] = 520.0                                                        # price runs away
+    kindex.execute_due(at(11, 16), {aid: k})                                       # unfilled block cancelled, rolled
+    assert "OID1" in k.cancelled
     with Session() as s:
-        book = {h.symbol: h.qty for h in s.query(IndexHolding)}
-        assert book == {"AAA": 120, "BBB": 200}
-        assert s.query(IndexOrder).filter_by(status="COMPLETE").count() == 2
+        ex = s.query(IndexExec).filter_by(symbol="AAA").one()
+        b1, b2 = ex.blocks[0], ex.blocks[1]
+        assert b1["status"] == "cancelled" and b1["qty"] == 0 and b2["qty"] == 120 and b2["status"] == "open"
+        assert b2["limit"] == pytest.approx(507.5)                                 # capped, never chased above
+    k.fill = True
+    kindex.execute_due(at(13, 1), {aid: k})
+    kindex.execute_due(at(15, 21), {aid: k})
+    with Session() as s:
+        ex = s.query(IndexExec).filter_by(symbol="AAA").one()
+        assert ex.status in ("done", "partial") and ex.done == sum(b["filled"] for b in ex.blocks) and ex.done > 0
+        assert s.query(IndexHolding).filter_by(symbol="AAA").one().qty == ex.done
         s.query(DhanAccount).filter(DhanAccount.owner_id == 4242).delete()
         s.commit()
+
+
+def test_basket_confirmed_after_the_close_runs_next_trading_day_and_can_be_refused(fresh, monkeypatch):
+    from research_private.kite.store import DhanAccount, Session
+    _dhan_account(monkeypatch)
+    k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(18, 0, day=11))         # Friday evening
+    assert pv["day"] == dt.date(2026, 12, 14) and pv["times"] == kindex.DEFAULTS["block_times"]
+    with pytest.raises(kindex.BasketRefused):
+        kindex.confirm_basket(4243, pv["token"], dhan_client=k)                    # someone else's token
+    with Session() as s:
+        s.query(DhanAccount).filter(DhanAccount.owner_id == 4242).delete()
+        s.commit()
+
+
+def test_profit_booking_rules():
+    conf = kindex.cfg()
+    t = pd.DataFrame({"stretch": [1.05, 1.40, 1.02]}, index=["A", "B", "C"])
+    trims = kindex.profit_trims(t, {"A": 0.09, "B": 0.04, "C": 0.04}, {"A": 0.05, "B": 0.04, "C": 0.04}, conf)
+    assert trims["A"][0] == 0.05 and "trimmed back" in trims["A"][1]               # grew to 1.8x its target
+    assert trims["B"][0] == pytest.approx(0.04 * 2 / 3) and "booked" in trims["B"][1]
+    assert "C" not in trims
+    assert "B" not in kindex.profit_trims(t, {"B": 0.04}, {"B": 0.04}, conf, booked={"B"})   # once per rebuild
+
+
+def test_live_values_and_benchmarks(fresh):
+    kindex.update(paper={"units": {"AAA": 0.1}, "cash": 50.0, "last": {"AAA": 500.0}})
+    out = kindex.live(prices={"NSE:AAA": 550.0})
+    assert out["nav"] == pytest.approx(105.0) and out["today_pct"] == pytest.approx(5.0)
 
 
 def test_small_drifts_in_kept_stocks_are_not_traded():

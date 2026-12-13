@@ -24,6 +24,14 @@ Market filter (momentum-crash protection): when NIFTY 50 is below its 200-day av
 only 70% is invested and the rest stays in cash.
 Trading band: a stock that stays in is only resized when its weight is more than 1 point off target (fewer,
 larger orders; small drifts aren't worth the charges).
+Daily (owner decision, Dec 2026): every stock is scored after each close; exit rules and profit booking run daily,
+the full rebuild stays monthly. Profit booking: a stock that has grown to 1.5x its target weight is trimmed back to
+target, and one 25%+ above its 50-day average has a third booked (once per rebuild); the cash waits for the next
+rebuild. Tracked against NIFTY 50, NIFTY 500, SENSEX and BSE 500.
+Execution (owner decision, Dec 2026): a confirmed basket is worked in blocks of about ₹15,000 at 09:45, 11:15,
+13:00 and 14:50: early blocks bid a little below the market (sell a little above), the last one crosses to finish.
+Buys never above 1.5% over the price at confirmation; rebalance / profit sells never below 1.5% under it; exit
+sells have no floor. Unfilled blocks roll into the next; whatever is left at the close is cancelled, not chased.
 """
 from __future__ import annotations
 
@@ -49,7 +57,17 @@ DEFAULTS = {
     "drawdown_exit": 0.15, "max_pledge": 25.0, "min_sentiment": -0.4,
     "market_filter": True, "defensive_invested": 0.70,
     "trade_band": 0.01,      # a kept stock is only traded when its weight is off by more than 1% of the index
+    "exit_check": "daily",   # exit rules and profit booking checked after every close (rebuild stays monthly)
+    "profit_over": 0.5,      # profit booking: a stock grown 50% above its target weight is trimmed back to target
+    "stretch": 1.25,         # profit booking: 25%+ above its 50-day average -> book a third (once per rebuild)
+    "book_fraction": 1 / 3,
+    "block_times": ["09:45", "11:15", "13:00", "14:50"],   # orders are worked in blocks at these times (IST)
+    "block_value": 15000.0,  # about this many rupees per block (1-4 blocks per stock)
+    "buy_cap": 0.015,        # never pay more than 1.5% above the price at confirmation
+    "sell_floor": 0.015,     # profit-booking / rebalance sells never below 1.5% under it (exits have no floor)
 }
+BENCHES = [("NIFTY 50", "NSE", "NIFTY 50"), ("NIFTY 500", "NSE", "NIFTY 500"), ("SENSEX", "BSE", "SENSEX"),
+           ("BSE 500", "BSE", "BSE500")]                     # (shown as, exchange, Kite trading symbol)
 BUCKETS = ("large", "mid", "small", "micro")
 SLIP = 0.001                                         # per side, on top of Zerodha-schedule delivery charges
 
@@ -141,14 +159,31 @@ def load_prices(symbols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return C, V
 
 
-def bench_series(name: str = "NIFTY 50") -> pd.Series:
+def bench_series(name: str = "NIFTY 50", exchange: str = "NSE") -> pd.Series:
     from .kite.sync import candles
     try:
-        c = candles(name, "day")
+        c = candles(name, "day", exchange)
     except KeyError:
         return pd.Series(dtype=float)
     s = pd.Series(c.close.to_numpy(float), index=pd.to_datetime(c.date).dt.normalize())
     return s[~s.index.duplicated(keep="last")].sort_index()
+
+
+def benches() -> dict[str, pd.Series]:
+    return {label: bench_series(sym, ex) for label, ex, sym in BENCHES}
+
+
+def sync_benchmarks(kite, years: int = 3) -> dict[str, int]:
+    """Daily candles for the NSE and BSE indices the Kamao Index is tracked against."""
+    from .kite.sync import sync_history
+    out = {}
+    for label, ex, sym in BENCHES:
+        try:
+            out[label] = sync_history(kite, sym, "day", exchange=ex, start=dt.date.today() - dt.timedelta(days=365 * years))
+        except Exception as e:
+            log.info("benchmark %s: %s", label, e)
+            out[label] = -1
+    return out
 
 
 def universe() -> list[str]:
@@ -182,6 +217,7 @@ class Factors:
         dn = V.where(R < 0, 0.0).rolling(50, min_periods=40).sum()
         self.ud = np.log((up + 1) / (dn + 1))
         self.sma200 = C.rolling(200, min_periods=180).mean()
+        self.sma50 = C.rolling(50, min_periods=40).mean()
         self.hi63 = C.rolling(63, min_periods=40).max()
         self.r3s = C / C.shift(63) - 1
         self.r6s = C / C.shift(126) - 1
@@ -203,6 +239,7 @@ def score_day(f: Factors, i: int, sectors: pd.Series, conf: dict, quality: pd.Se
     liq_min = (conf["min_value_cr"] if min_value_cr is None else min_value_cr) * 1e7
     ok = row(f.liq).ge(liq_min) & row(f.m12).notna() & row(f.m6).notna()
     t = pd.DataFrame({"close": row(f.C), "liq": row(f.liq), "r6": row(f.r6), "sma200": row(f.sma200),
+                      "stretch": row(f.C) / row(f.sma50),
                       "hi63": row(f.hi63), "m6": row(f.m6), "m12": row(f.m12), "vt": row(f.vt),
                       "ud": row(f.ud), "r3s": row(f.r3s), "r6s": row(f.r6s)})[ok]
     if t.empty:
@@ -327,6 +364,24 @@ def weights(t: pd.DataFrame, picked: list[str], conf: dict) -> pd.Series:
     return w
 
 
+def profit_trims(t: pd.DataFrame, current: dict[str, float], target: dict[str, float], conf: dict,
+                 booked: set[str] | None = None) -> dict[str, tuple[float, str]]:
+    """{symbol: (new target weight, reason)} for members to book profit in. current / target are fractions of
+    the whole index (cash included)."""
+    booked = booked or set()
+    out = {}
+    for s_, tw in target.items():
+        cw = current.get(s_, 0.0)
+        if tw <= 0 or s_ not in t.index:
+            continue
+        if cw > tw * (1 + conf["profit_over"]):
+            out[s_] = (tw, f"grew to {cw:.1%} of the index (target {tw:.1%}): trimmed back to target")
+        elif s_ not in booked and pd.notna(t.at[s_, "stretch"]) and t.at[s_, "stretch"] >= conf["stretch"]:
+            out[s_] = (min(cw, tw) * (1 - conf["book_fraction"]),
+                       f"{t.at[s_, 'stretch'] - 1:.0%} above its 50-day average: booked {conf['book_fraction']:.0%}")
+    return out
+
+
 def market_invested(bench: pd.Series, day: pd.Timestamp, conf: dict) -> float:
     if not conf["market_filter"] or bench is None or bench.empty:
         return 1.0
@@ -367,7 +422,7 @@ def _state():
 def state() -> dict:
     st = _state()
     return {"capital": st.capital, "size": st.size, "settings": cfg(st.settings), "paper": st.paper or {},
-            "backtest": st.backtest, "updated_at": st.updated_at}
+            "backtest": st.backtest, "scores": st.scores, "updated_at": st.updated_at}
 
 
 def update(**kw) -> None:
@@ -392,9 +447,31 @@ def latest_rebalance():
         return s.scalars(sql(IndexRebalance).order_by(IndexRebalance.made_at.desc()).limit(1)).first()
 
 
+def _member(s_, r, weight, facts, fund, reason, booked=False):
+    return {"symbol": s_, "weight": round(float(weight), 4), "score": round(float(r.score), 1),
+            "momentum": round(float(r.momentum), 1), "quality": round(float(r.quality), 1),
+            "volume": round(float(r.volume), 1), "sector_score": round(float(r.sector_score), 1),
+            "rank": int(r["rank"]), "sector": r.sector, "bucket": r.bucket,
+            "mcap_cr": None if pd.isna(r.mcap_cr) else round(float(r.mcap_cr)),
+            "close": round(float(r.close), 2), "industry": facts.industry.get(s_) if "industry" in facts else None,
+            "fundamentals": s_ in (fund or {}), "reason": reason, "booked": booked}
+
+
+def paper_weights(closes: dict[str, float]) -> dict[str, float]:
+    """The paper book's weights today (fractions of the whole index, cash included)."""
+    p = state()["paper"] or {}
+    units = p.get("units") or {}
+    vals = {s_: u * closes.get(s_, (p.get("last") or {}).get(s_, 0.0)) for s_, u in units.items()}
+    nav = float(p.get("cash", 0.0)) + sum(vals.values())
+    return {s_: v / nav for s_, v in vals.items()} if nav > 0 else {}
+
+
 def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, facts: pd.DataFrame | None = None,
-            fund: dict | None = None, sentiment: dict | None = None, bench: pd.Series | None = None):
-    """Score today, select, weight, and store a proposal (weekly: only when a member has to leave)."""
+            fund: dict | None = None, sentiment: dict | None = None, bench: pd.Series | None = None,
+            current_weights: dict | None = None):
+    """Score today and store a proposal. monthly / manual: full rebuild. daily: only when a member must leave
+    (exit rules) or profit is booked; kept members keep their weights. Member weights are fractions of the
+    whole index; what they don't add up to is cash. Today's scores are saved either way."""
     from .kite.store import IndexRebalance, Session
     now = now or dt.datetime.now(dt.timezone.utc)
     st = state()
@@ -429,29 +506,54 @@ def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, 
     if pledged is not None:
         blocked |= set(pledged[pledged > conf["max_pledge"]].index)
     blocked |= {s for s, v in (sentiment or {}).items() if v is not None and v < conf["min_sentiment"] and s in t.index}
-    picked, why = select(t, current, n, conf, kind if kind in ("monthly", "weekly") else "monthly", blocked)
-    if kind == "weekly" and not why["removed"]:
-        return None
-    w = weights(t, picked, conf)
+    daily = kind in ("daily", "weekly") and last is not None
+    picked, why = select(t, current, n, conf, "weekly" if daily else "monthly", blocked)
+    save_scores(t, picked, C.index[-1].date())
     bench = bench_series() if bench is None else bench
-    inv = market_invested(bench, C.index[-1], conf)
-    members = []
-    for s in w.sort_values(ascending=False).index:
-        r = t.loc[s]
-        members.append({"symbol": s, "weight": round(float(w[s]), 4), "score": round(float(r.score), 1),
-                        "momentum": round(float(r.momentum), 1), "quality": round(float(r.quality), 1),
-                        "volume": round(float(r.volume), 1), "sector_score": round(float(r.sector_score), 1),
-                        "rank": int(r["rank"]), "sector": r.sector, "bucket": r.bucket,
-                        "mcap_cr": None if pd.isna(r.mcap_cr) else round(float(r.mcap_cr)),
-                        "close": round(float(r.close), 2), "industry": facts.industry.get(s) if "industry" in facts else None,
-                        "fundamentals": s in (fund or {}), "reason": why["added"].get(s, "kept")})
+    if not daily:
+        inv = market_invested(bench, C.index[-1], conf)
+        w = weights(t, picked, conf) * inv
+        members = [_member(s_, t.loc[s_], w[s_], facts, fund, why["added"].get(s_, "kept"))
+                   for s_ in w.sort_values(ascending=False).index]
+        trims = {}
+    else:
+        prev = {m["symbol"]: m for m in last.members}
+        cur_w = current_weights if current_weights is not None else paper_weights(t.close.to_dict())
+        kept = [s_ for s_ in picked if s_ in prev]
+        new = [s_ for s_ in picked if s_ not in prev]
+        target = {s_: prev[s_]["weight"] for s_ in kept}
+        trims = profit_trims(t, cur_w, target, conf, {s_ for s_ in kept if prev[s_].get("booked")})
+        if not why["removed"] and not trims:
+            return None
+        free = sum(prev[s_]["weight"] for s_ in why["removed"] if s_ in prev)
+        wn = weights(t, new, conf) * free if new and free > 0 else pd.Series(dtype=float)
+        wn = wn.clip(upper=conf["max_weight"])
+        members = []
+        for s_ in kept:
+            tw, reason = trims.get(s_, (target[s_], "kept"))
+            members.append(_member(s_, t.loc[s_], tw, facts, fund, reason if s_ in trims else "kept",
+                                   booked=prev[s_].get("booked") or ("booked" in reason)))
+        members += [_member(s_, t.loc[s_], wn[s_], facts, fund, why["added"].get(s_, "added")) for s_ in wn.index]
+        members.sort(key=lambda m: -m["weight"])
+        inv = sum(m["weight"] for m in members)
     with Session() as s:
-        row = IndexRebalance(made_at=now, asof=C.index[-1].date(), kind=kind, members=members,
-                             changes={"added": why["added"], "removed": why["removed"]}, sectors=sector_table,
-                             invested=inv)
+        row = IndexRebalance(made_at=now, asof=C.index[-1].date(), kind="daily" if daily else kind, members=members,
+                             changes={"added": why["added"], "removed": why["removed"],
+                                      "booked": {k: v[1] for k, v in trims.items()}},
+                             sectors=sector_table, invested=round(float(sum(m["weight"] for m in members)), 4))
         s.add(row)
         s.commit()
         return s.get(IndexRebalance, row.id)
+
+
+def save_scores(t: pd.DataFrame, members: list[str], day: dt.date) -> None:
+    """Today's score for every member and the ten best stocks waiting outside (for the Index tab)."""
+    cols = ["score", "rank", "momentum", "quality", "volume", "sector_score", "close", "stretch"]
+    rnd = lambda r: {k: (None if pd.isna(r[k]) else round(float(r[k]), 2)) for k in cols}
+    waiting = t[t.trend_ok & (t.r6 > 0) & ~t.avoid_sector & ~t.index.isin(members)].nsmallest(10, "rank")
+    update(scores={"day": day.isoformat(), "members": {s_: rnd(t.loc[s_]) for s_ in members if s_ in t.index},
+                   "waiting": [{"symbol": s_, "sector": r.sector, "bucket": r.bucket, **rnd(r)}
+                               for s_, r in waiting.iterrows()]})
 
 
 # ------------------------------------------------------------------ paper book
@@ -460,7 +562,8 @@ def one_side_cost(value: float) -> float:
     return costs.round_trip(value, value, "CNC") / (2 * value) + SLIP if value > 0 else 0.0
 
 
-def update_nav(day: dt.date | None = None, closes: dict | None = None, bench_close: float | None = None) -> dict:
+def update_nav(day: dt.date | None = None, closes: dict | None = None, bench_close: float | None = None,
+               bench_closes: dict | None = None) -> dict:
     """Value the paper book at today's close; adopt a waiting proposal at this close (a day after it was made)."""
     from sqlalchemy import select as sql
     from .kite.store import IndexNav, IndexRebalance, Session
@@ -485,7 +588,7 @@ def update_nav(day: dt.date | None = None, closes: dict | None = None, bench_clo
                 pass
     nav = cash + sum(u * closes.get(sym, paper.get("last", {}).get(sym, 0.0)) for sym, u in units.items())
     if waiting:
-        target = {m["symbol"]: m["weight"] * waiting.invested * nav for m in waiting.members if closes.get(m["symbol"])}
+        target = {m["symbol"]: m["weight"] * nav for m in waiting.members if closes.get(m["symbol"])}
         now_val = {sym: u * closes.get(sym, 0.0) for sym, u in units.items()}
         for sym in list(target):
             if sym in now_val and abs(target[sym] - now_val[sym]) < st["settings"]["trade_band"] * nav:
@@ -497,18 +600,28 @@ def update_nav(day: dt.date | None = None, closes: dict | None = None, bench_clo
         with Session() as s:
             s.get(IndexRebalance, waiting.id).paper_on = day
             s.commit()
-    if bench_close is None:
-        b = bench_series()
-        b = b[b.index.date <= day]
-        bench_close = float(b.iat[-1]) if len(b) else None
-    start_b = paper.get("bench_start") or bench_close
-    paper.update(units=units, cash=cash, last={**paper.get("last", {}), **closes}, bench_start=start_b,
+    if bench_closes is None:
+        bench_closes = {}
+        for label, ex, sym in BENCHES:
+            b = bench_series(sym, ex)
+            b = b[b.index.date <= day] if len(b) else b
+            if len(b):
+                bench_closes[label] = float(b.iat[-1])
+    if bench_close is not None:
+        bench_closes = {**bench_closes, "NIFTY 50": bench_close}
+    starts = {**(paper.get("bench_starts") or {})}
+    if paper.get("bench_start") and "NIFTY 50" not in starts:
+        starts["NIFTY 50"] = paper["bench_start"]
+    for k, v in bench_closes.items():
+        starts.setdefault(k, v)
+    paper.update(units=units, cash=cash, last={**paper.get("last", {}), **closes}, bench_starts=starts,
                  start=paper.get("start") or day.isoformat())
     update(paper=paper)
-    bench_val = 100 * bench_close / start_b if bench_close and start_b else None
+    rebased = {k: round(100 * v / starts[k], 4) for k, v in bench_closes.items() if starts.get(k)}
+    bench_val = rebased.get("NIFTY 50")
     with Session() as s:
         row = s.scalar(sql(IndexNav).where(IndexNav.day == day)) or IndexNav(day=day)
-        row.nav, row.bench = round(nav, 4), None if bench_val is None else round(bench_val, 4)
+        row.nav, row.bench, row.benches = round(nav, 4), bench_val, rebased
         s.add(row)
         s.commit()
     return {"day": day.isoformat(), "nav": nav, "bench": bench_val, "adopted": waiting.id if waiting else None}
@@ -523,62 +636,90 @@ def is_month_end(day: dt.date) -> bool:
 
 # ------------------------------------------------------------------ backtest
 def backtest(C: pd.DataFrame, V: pd.DataFrame, bench: pd.Series, sectors: pd.Series, facts: pd.DataFrame,
-             conf: dict, n: int = 30, variant: str = "full") -> dict:
-    """Monthly reselection + weekly exits on stored candles; trades at the NEXT day's close, with delivery charges
-    and slippage. Price factors only (quality = neutral: past filings aren't point-in-time here)."""
+             conf: dict, n: int = 30, variant: str = "full", benchmarks: dict | None = None) -> dict:
+    """Monthly rebuild + daily exits and profit booking on stored candles; trades at the NEXT day's close, with
+    delivery charges and slippage. Price factors only (quality = neutral: past filings aren't point-in-time here)."""
     conf = dict(conf)
     if variant == "no_rotation":
         conf.update(w_sector=0.0, avoid_sectors=0)
     if variant == "no_filter":
         conf.update(market_filter=False)
+    if variant == "no_profit_booking":
+        conf.update(profit_over=1e9, stretch=1e9)
     f = Factors(C, V)
     dates = C.index
     start = next((i for i in range(len(dates)) if f.m12.iloc[i].notna().sum() >= max(30, n)), None)
     if start is None or len(dates) - start < 60:
         return {"error": "not enough history (needs ~13 months of warm-up plus at least 3 months to test)"}
-    nav, cash, units, members = 1.0, 1.0, {}, []
+    cash, units, target, booked = 1.0, {}, {}, set()
     pending = None
-    out_nav, turnover, trades = [], 0.0, 0
+    out_nav, turnover, trades, bookings = [], 0.0, 0, 0
     for i in range(start, len(dates)):
         day = dates[i]
         px = C.iloc[i]
         value = cash + sum(u * (px[s] if pd.notna(px[s]) else 0.0) for s, u in units.items())
         if pending is not None:
-            target = {s: w * pending[1] * value for s, w in pending[0].items() if pd.notna(px.get(s))}
+            tgt = {s: w * value for s, w in pending.items() if pd.notna(px.get(s))}
             cur = {s: u * px[s] for s, u in units.items() if pd.notna(px[s])}
-            for s_ in list(target):                        # inside the band: leave it as it is
-                if s_ in cur and abs(target[s_] - cur[s_]) < conf["trade_band"] * value:
-                    target[s_] = cur[s_]
-            traded = sum(abs(target.get(s, 0) - cur.get(s, 0)) for s in set(target) | set(cur))
-            value -= traded * one_side_cost(500000 / max(len(target), 1))
+            for s_ in list(tgt):                           # inside the band: leave it as it is
+                if s_ in cur and abs(tgt[s_] - cur[s_]) < conf["trade_band"] * value:
+                    tgt[s_] = cur[s_]
+            traded = sum(abs(tgt.get(s, 0) - cur.get(s, 0)) for s in set(tgt) | set(cur))
+            value -= traded * one_side_cost(200000 / max(len(tgt), 1))
             turnover += traded / max(value, 1e-9)
-            trades += sum(1 for s in set(target) | set(cur) if abs(target.get(s, 0) - cur.get(s, 0)) > 1e-9)
-            units = {s: v / px[s] for s, v in target.items()}
-            cash = value - sum(target.values())
+            trades += sum(1 for s in set(tgt) | set(cur) if abs(tgt.get(s, 0) - cur.get(s, 0)) > 1e-9)
+            units = {s: v / px[s] for s, v in tgt.items()}
+            cash = value - sum(tgt.values())
             pending = None
         out_nav.append((day, value))
-        week_end = i + 1 < len(dates) and dates[i + 1].isocalendar()[1] != day.isocalendar()[1]
-        month_end = i + 1 < len(dates) and dates[i + 1].month != day.month
-        if not (month_end or (week_end and members)):
+        if i + 1 >= len(dates):
+            break
+        month_end = dates[i + 1].month != day.month
+        week_end = dates[i + 1].isocalendar()[1] != day.isocalendar()[1]
+        check = month_end or not target or (week_end if conf["exit_check"] == "weekly" else True)
+        if not check:
             continue
         t, _ = score_day(f, i, sectors, conf)
         if t.empty:
             continue
         t = attach_buckets(t, facts, conf)
-        mode = "monthly" if month_end or not members else "weekly"
-        picked, why = select(t, members, n, conf, mode)
-        if mode == "weekly" and not why["removed"]:
+        if month_end or not target:
+            picked, _ = select(t, list(target), n, conf, "monthly")
+            inv = market_invested(bench, day, conf)
+            target = (weights(t, picked, conf) * inv).to_dict()
+            booked = set()
+            pending = dict(target)
             continue
-        members = picked
-        pending = (weights(t, picked, conf).to_dict(), market_invested(bench, day, conf))
+        picked, why = select(t, list(target), n, conf, "weekly")
+        cur_w = {s: u * px[s] / value for s, u in units.items() if pd.notna(px[s])} if value > 0 else {}
+        trims = profit_trims(t, cur_w, {s: w for s, w in target.items() if s in picked}, conf, booked)
+        if not why["removed"] and not trims:
+            continue
+        free = sum(target[s] for s in why["removed"] if s in target)
+        new = [s for s in picked if s not in target]
+        nt = {s: target[s] for s in picked if s in target}
+        if new and free > 0:
+            nt.update((weights(t, new, conf) * free).clip(upper=conf["max_weight"]).to_dict())
+        for s_, (w, reason) in trims.items():
+            nt[s_] = w
+            if "booked" in reason:
+                booked.add(s_)
+            bookings += 1
+        target = nt
+        pending = dict(target)
     s = pd.Series({d: v for d, v in out_nav})
     years = max((s.index[-1] - s.index[0]).days / 365.25, 1e-9)
     b = bench.reindex(s.index).ffill() if bench is not None and len(bench) else None
     ew = (C.loc[s.index].pct_change(fill_method=None).where(f.liq.loc[s.index] >= conf["min_value_cr"] * 1e7)
           .mean(axis=1).fillna(0) + 1).cumprod()
+    others = {}
+    for label, ser in (benchmarks or {}).items():
+        if ser is not None and len(ser):
+            others[label] = _metrics(ser.reindex(s.index).ffill(), None)
     return {"variant": variant, "start": str(s.index[0].date()), "end": str(s.index[-1].date()), "years": round(years, 2),
             **_metrics(s, b), "turnover_per_year": round(float(turnover / years), 2), "trades": int(trades),
-            "benchmark": _metrics(b, None) if b is not None and b.notna().any() else None,
+            "profit_bookings": int(bookings),
+            "benchmark": _metrics(b, None) if b is not None and b.notna().any() else None, "benchmarks": others,
             "equal_weight_universe": _metrics(ew, None),
             "curve": [{"d": str(d.date()), "nav": round(float(v / s.iat[0] * 100), 2),
                        "bench": None if b is None or pd.isna(b.get(d)) else round(float(b[d] / b.dropna().iat[0] * 100), 2)}
@@ -612,9 +753,11 @@ def run_backtest(n: int | None = None) -> dict:
     C, V = load_prices(universe())
     facts = company_facts(list(C.columns))
     sectors = facts.industry.map(sector_of) if "industry" in facts else pd.Series(dtype=str)
-    bench = bench_series()
-    res = {v: backtest(C, V, bench, sectors, facts, st["settings"], n, v) for v in ("full", "no_rotation", "no_filter")}
-    res["note"] = ("Price factors only (momentum, volume, sector rotation, market filter): quality is left neutral "
+    bs = benches()
+    bench = bs.get("NIFTY 50", pd.Series(dtype=float))
+    res = {v: backtest(C, V, bench, sectors, facts, st["settings"], n, v, bs if v == "full" else None)
+           for v in ("full", "no_rotation", "no_filter", "no_profit_booking")}
+    res["note"] = ("Price factors only (momentum, volume, sector rotation, market filter, profit booking): quality is left neutral "
                    "because past filings aren't stored point-in-time. Today's liquid stocks only, so delisted losers "
                    "are missing (survivorship bias flatters the result). Charges: Zerodha delivery schedule + 0.1% "
                    "slippage per side; trades at the next day's close.")
@@ -734,15 +877,21 @@ def preview_basket(user_id: int, dhan_client=None, now: dt.datetime | None = Non
         equity = float(k.margins().get("equity", {}).get("net", 0) or 0)
     except Exception as e:
         raise BasketRefused(f"Dhan didn't return your funds ({e}); log in to Dhan again from Home") from e
-    orders = plan(last.members, st["capital"], last.invested, _book(), held, ltp, st["settings"]["trade_band"])
+    orders = plan(last.members, st["capital"], 1.0, _book(), held, ltp, st["settings"]["trade_band"])
+    members = {m["symbol"] for m in last.members}
+    day, times = block_schedule(now, st["settings"])
+    for o in orders:
+        o["exit"] = o["side"] == "SELL" and o["symbol"] not in members
+        o.update(plan_blocks(o["side"], o["qty"], o["ltp"], st["settings"], times, o["exit"]))
     buy_value = sum(o["qty"] * o["price"] for o in orders if o["side"] == "BUY")
     sell_value = sum(o["qty"] * o["price"] for o in orders if o["side"] == "SELL")
     problems = []
     if buy_value > equity + sell_value * 0.8:
         problems.append(f"Buys need ₹{buy_value:,.0f}; available ₹{equity:,.0f} + about 80% of today's sales")
-    if trading._orders_today(acct.id, "dhan") + len(orders) > acct.max_orders_per_day:
-        problems.append(f"{len(orders)} orders would pass your daily limit of {acct.max_orders_per_day} "
-                        "(raise it in Family & limits, or rebalance over two days)")
+    n_blocks = sum(len(o["blocks"]) for o in orders)
+    if trading._orders_today(acct.id, "dhan") + n_blocks > acct.max_orders_per_day:
+        problems.append(f"{n_blocks} block orders would pass your daily limit of {acct.max_orders_per_day} "
+                        "(raise it in Family & limits)")
     for o in orders:
         t = Ticket(symbol=o["symbol"], side=o["side"], qty=o["qty"], order_type="LIMIT", price=o["price"],
                    product="CNC", source=f"index:{last.id}")
@@ -753,18 +902,49 @@ def preview_basket(user_id: int, dhan_client=None, now: dt.datetime | None = Non
     if orders and not problems and not any(o["problems"] for o in orders):
         token = secrets.token_urlsafe(24)
         _BASKETS[token] = {"user_id": user_id, "account_id": acct.id, "rebalance_id": last.id, "orders": orders,
-                           "exp": time.time() + BASKET_TTL_S,
-                           "variety": "regular" if trading.market_open(now) else "amo"}
+                           "exp": time.time() + BASKET_TTL_S, "day": day}
     trading._audit(user_id, acct.id, "preview", {"basket": last.id, "orders": len(orders)},
                    {"problems": problems}, f"index:{last.id}", "dhan")
     return {"orders": orders, "problems": problems, "equity": equity, "buy_value": buy_value, "sell_value": sell_value,
             "token": token, "rebalance": last.id, "capital": st["capital"], "invested": last.invested,
-            "variety": "regular" if trading.market_open(now) else "amo"}
+            "day": day, "times": times, "blocks": n_blocks}
+
+
+def block_schedule(now: dt.datetime | None, conf: dict) -> tuple[dt.date, list[str]]:
+    """The day and block times a basket confirmed now would use: today's remaining times (5+ minutes away),
+    else every time on the next trading day."""
+    n = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
+    times = list(conf["block_times"])
+    if n.weekday() < 5:
+        left = [t for t in times if dt.datetime.combine(n.date(), dt.time.fromisoformat(t), IST) >= n + dt.timedelta(minutes=5)]
+        if left:
+            return n.date(), left
+    d = n.date() + dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d += dt.timedelta(days=1)
+    return d, times
+
+
+def plan_blocks(side: str, qty: int, ref: float, conf: dict, times: list[str], exit_sell: bool = False) -> dict:
+    """Split one order into blocks of about block_value rupees (1-4, never more than the times left). Early blocks
+    wait a little inside the market (buy 0.4/0.3/0.2% under, sell over); the last crosses by 0.3% to finish."""
+    nb = max(1, min(4, len(times), math.ceil(qty * ref / max(conf["block_value"], 1.0)), qty))
+    use = times[-nb:] if nb < len(times) else times
+    base, extra = divmod(qty, nb)
+    passive = [0.004, 0.003, 0.002][:nb - 1]
+    sign = -1 if side == "BUY" else 1
+    blocks = [{"at": t, "qty": base + (1 if i < extra else 0),
+               "offset": round(sign * passive[i], 4) if i < nb - 1 else round(-sign * 0.003, 4),
+               "status": "pending", "filled": 0, "order_id": None, "limit": None} for i, t in enumerate(use)]
+    cap = _tick(ref * (1 + conf["buy_cap"])) if side == "BUY" else None
+    floor = None if side == "BUY" or exit_sell else _tick(ref * (1 - conf["sell_floor"]))
+    return {"blocks": blocks, "cap": cap, "floor": floor}
 
 
 def confirm_basket(user_id: int, token: str, dhan_client=None) -> dict:
-    """Place the previewed basket (single-use token, same person, 5 minutes). Sells first, under 5 orders/second."""
-    from .kite.store import DhanAccount, IndexOrder, IndexRebalance, Session
+    """Accept the previewed plan (single-use token, same person, 5 minutes). Nothing is sent now: each block is
+    placed at its time by execute_due, within the confirmed caps and floors."""
+    from .kite.store import DhanAccount, IndexExec, IndexRebalance, Session
     from . import trading
     b = _BASKETS.pop(token, None)
     if not b or b["user_id"] != user_id or b["exp"] < time.time():
@@ -772,84 +952,211 @@ def confirm_basket(user_id: int, token: str, dhan_client=None) -> dict:
     with Session() as s:
         live = s.get(DhanAccount, b["account_id"])
     if not trading.orders_allowed("dhan") or not live or not live.trading_enabled:
-        raise BasketRefused("Trading was switched off after the preview; nothing was sent")
-    k = dhan_client or trading.client("dhan", b["account_id"], allow_orders=True)
-    placed, failed = 0, 0
-    for o in b["orders"]:
-        params = dict(variety=b["variety"], exchange="NSE", tradingsymbol=o["symbol"], transaction_type=o["side"],
-                      quantity=o["qty"], product="CNC", order_type="LIMIT", price=o["price"], validity="DAY",
-                      tag="kamao-index")
-        row = IndexOrder(rebalance_id=b["rebalance_id"], placed_at=dt.datetime.now(dt.timezone.utc), symbol=o["symbol"],
-                         side=o["side"], qty=o["qty"], price=o["price"])
-        try:
-            row.order_id = str(k.place_order(**params))
-            placed += 1
-            trading._audit(user_id, b["account_id"], "place", params, {"order_id": row.order_id},
-                           f"index:{b['rebalance_id']}", "dhan")
-        except Exception as e:
-            row.status, row.note = "ERROR", str(e)[:300]
-            failed += 1
-            trading._audit(user_id, b["account_id"], "error", params, {"error": str(e)}, f"index:{b['rebalance_id']}", "dhan")
-        with Session() as s:
-            s.add(row)
-            s.commit()
-        time.sleep(0.2)
+        raise BasketRefused("Trading was switched off after the preview; nothing was planned")
     with Session() as s:
+        for row in s.query(IndexExec).filter(IndexExec.status.in_(("planned", "working"))):
+            row.status, row.note = "stopped", "replaced by a newer basket"       # one plan at a time
+        for o in b["orders"]:
+            s.add(IndexExec(rebalance_id=b["rebalance_id"], account_id=b["account_id"], owner_id=user_id,
+                            day=b["day"], symbol=o["symbol"], side=o["side"], qty=o["qty"], done=0,
+                            ref_price=o["ltp"], cap=o["cap"], floor=o["floor"], blocks=o["blocks"], status="planned"))
         s.get(IndexRebalance, b["rebalance_id"]).basket_at = dt.datetime.now(dt.timezone.utc)
         s.commit()
-    return {"placed": placed, "failed": failed}
+    trading._audit(user_id, b["account_id"], "confirm", {"basket": b["rebalance_id"], "orders": len(b["orders"]),
+                                                         "day": b["day"].isoformat()}, None,
+                   f"index:{b['rebalance_id']}", "dhan")
+    return {"planned": len(b["orders"]), "blocks": sum(len(o["blocks"]) for o in b["orders"]), "day": b["day"]}
 
 
-def poll_orders(dhan_client=None, owner_id: int | None = None) -> int:
-    """Book fills into the index's own holdings (every few minutes in market hours)."""
+def _book_fill(s, symbol: str, side: str, qty: int, price: float) -> None:
     from sqlalchemy import select as sql
-    from .kite.store import IndexHolding, IndexOrder, Session
-    from . import dhan, trading
+    from .kite.store import IndexHolding
+    if qty <= 0:
+        return
+    h = s.scalar(sql(IndexHolding).where(IndexHolding.symbol == symbol)) or IndexHolding(symbol=symbol, qty=0, avg_price=0.0)
+    if side == "BUY":
+        cost = h.avg_price * h.qty + price * qty
+        h.qty += qty
+        h.avg_price = cost / h.qty if h.qty else 0.0
+    else:
+        h.qty = max(0, h.qty - qty)
+    s.add(h)
+
+
+def _settle(k, ex, blk: dict, s, cancel: bool) -> int:
+    """Update one placed block from the broker; cancel it if asked and still open. Returns newly filled shares."""
+    from . import trading
+    state_, filled = trading._order_state(k, blk["order_id"])
+    if cancel and state_ not in ("COMPLETE", "REJECTED", "CANCELLED"):
+        try:
+            k.cancel_order(variety="regular", order_id=blk["order_id"])
+        except Exception as e:
+            log.info("cancel %s: %s", blk["order_id"], e)
+        state_, filled = trading._order_state(k, blk["order_id"])
+        state_ = state_ if state_ == "COMPLETE" else "CANCELLED"
+    filled = int(filled or (blk["qty"] if state_ == "COMPLETE" else 0))
+    new = max(0, filled - int(blk.get("filled") or 0))
+    if state_ in ("COMPLETE", "REJECTED", "CANCELLED"):
+        blk["status"] = {"COMPLETE": "filled"}.get(state_, state_.lower())
+    blk["filled"] = filled
+    if new:
+        _book_fill(s, ex.symbol, ex.side, new, blk.get("limit") or ex.ref_price)
+        ex.done += new
+    return new
+
+
+def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> dict:
+    """Every minute in market hours: settle placed blocks, cancel and roll the ones whose time has passed, place
+    the blocks that are due (limit from the live price, inside the confirmed cap / floor), close the day at 15:20."""
+    from sqlalchemy import select as sql
+    from .kite.store import DhanAccount, IndexExec, Session
+    from . import trading
+    n = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
+    clients = clients if clients is not None else {}
+    out = {"placed": 0, "filled": 0, "closed": 0}
     with Session() as s:
-        open_ = list(s.scalars(sql(IndexOrder).where(IndexOrder.booked.is_(False), IndexOrder.order_id.is_not(None),
-                                                     IndexOrder.status.in_(("OPEN", "PARTIAL")))))
-    if not open_:
-        return 0
-    k = dhan_client
-    if k is None:
-        acct = dhan.account_for(owner_id) if owner_id else None
-        if not acct:
-            return 0
-        k = trading.client("dhan", acct.id)
-    n = 0
-    for o in open_:
-        state_, filled = trading._order_state(k, o.order_id)
+        ids = list(s.scalars(sql(IndexExec.id).where(IndexExec.day == n.date(),
+                                                     IndexExec.status.in_(("planned", "working")))))
+    for ex_id in ids:
+        audits = []                                    # written after this stock's own commit (no nested writes)
         with Session() as s:
-            row = s.get(IndexOrder, o.id)
-            if state_ == "COMPLETE" or state_ in ("REJECTED", "CANCELLED"):
-                row.status, row.filled = state_, filled or (row.qty if state_ == "COMPLETE" else filled)
-                if row.filled:
-                    h = s.scalar(sql(IndexHolding).where(IndexHolding.symbol == row.symbol)) or IndexHolding(symbol=row.symbol, qty=0, avg_price=0.0)
-                    if row.side == "BUY":
-                        cost = h.avg_price * h.qty + (row.price or 0) * row.filled
-                        h.qty += row.filled
-                        h.avg_price = cost / h.qty if h.qty else 0.0
-                    else:
-                        h.qty = max(0, h.qty - row.filled)
-                    s.add(h)
-                row.booked = True
-                n += 1
+            ex = s.get(IndexExec, ex_id)
+            with Session() as s2:
+                acct = s2.get(DhanAccount, ex.account_id)
+            try:
+                k = clients.get(ex.account_id) or trading.client("dhan", ex.account_id,
+                                                                 allow_orders=trading.orders_allowed("dhan"))
+                clients[ex.account_id] = k
+            except Exception as e:
+                ex.note = f"Dhan not reachable: {e}"[:300]
+                s.commit()
+                continue
+            blocks = [dict(b_) for b_ in ex.blocks]
+            closing = n.time() >= dt.time(15, 20)
+            due = [b_ for b_ in blocks if b_["status"] == "pending" and n.time() >= dt.time.fromisoformat(b_["at"])]
+            for b_ in blocks:                          # settle what's out there; roll stale ones into the next due block
+                if b_["status"] == "open":
+                    stale = closing or bool(due)
+                    out["filled"] += _settle(k, ex, b_, s, cancel=stale)
+                    if stale and b_["status"] != "filled":
+                        left = b_["qty"] - b_["filled"]
+                        if due and left > 0:
+                            due[0]["qty"] += left
+                            b_["qty"] = b_["filled"]
+            if closing:
+                for b_ in blocks:
+                    if b_["status"] == "pending":
+                        b_["status"] = "skipped"
+                ex.status = "done" if ex.done >= ex.qty else "partial"
+                ex.note = ex.note if ex.done >= ex.qty else f"{ex.qty - ex.done} not filled by 15:20; left, not chased"
+                out["closed"] += 1
+                ex.blocks = blocks
+                s.commit()
+                continue
+            for b_ in due[:1]:                          # one block per stock per pass (spacing between orders)
+                want = min(b_["qty"], ex.qty - ex.done)
+                if want <= 0:
+                    b_["status"] = "skipped"
+                    continue
+                if not trading.orders_allowed("dhan") or not acct or not acct.trading_enabled:
+                    ex.status, ex.note = "stopped", "trading was switched off; remaining blocks not sent"
+                    break
+                try:
+                    q = trading.live_quote(k, f"NSE:{ex.symbol}")
+                    ltp = float(q.get("last_price") or 0)
+                except Exception as e:
+                    ex.note = f"no live price at {b_['at']}: {e}"[:300]
+                    continue
+                limit = _tick(ltp * (1 + b_["offset"]))
+                if ex.side == "BUY" and ex.cap:
+                    limit = min(limit, ex.cap)
+                if ex.side == "SELL" and ex.floor:
+                    limit = max(limit, ex.floor)
+                params = dict(variety="regular", exchange="NSE", tradingsymbol=ex.symbol, transaction_type=ex.side,
+                              quantity=int(want), product="CNC", order_type="LIMIT", price=limit, validity="DAY",
+                              tag="kamao-index")
+                try:
+                    b_["order_id"] = str(k.place_order(**params))
+                    b_.update(status="open", limit=limit, qty=int(want))
+                    audits.append((ex.owner_id, ex.account_id, "place", params, {"order_id": b_["order_id"]},
+                                   f"index:{ex.rebalance_id}", "dhan"))
+                    out["placed"] += 1
+                except Exception as e:
+                    b_["status"] = "error"
+                    ex.note = f"{b_['at']} block rejected: {e}"[:300]
+                    audits.append((ex.owner_id, ex.account_id, "error", params, {"error": str(e)},
+                                   f"index:{ex.rebalance_id}", "dhan"))
+                time.sleep(0.2)
+            ex.status = "done" if ex.done >= ex.qty else ("working" if ex.status == "planned" else ex.status)
+            ex.blocks = blocks
             s.commit()
-    return n
+        for a_ in audits:
+            trading._audit(*a_)
+    return out
+
+
+def live(prices: dict[str, float] | None = None, kite=None) -> dict:
+    """Live value of the paper index and of the Dhan book, and today's move of the four benchmarks."""
+    from .kite.client import get_client
+    st = state()
+    p = st["paper"] or {}
+    units, last = p.get("units") or {}, p.get("last") or {}
+    book = _book()
+    keys = [f"NSE:{x}" for x in set(units) | set(book)] + [f"{ex}:{sym}" for _, ex, sym in BENCHES]
+    if prices is None:
+        try:
+            q = (kite or get_client()).quote(keys)
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+        prices = {k: float(v.get("last_price") or 0) for k, v in q.items()}
+        prev = {k: float((v.get("ohlc") or {}).get("close") or 0) for k, v in q.items()}
+    else:
+        prev = {}
+    close_val = float(p.get("cash", 0)) + sum(u * last.get(x, 0) for x, u in units.items())
+    live_val = float(p.get("cash", 0)) + sum(u * prices.get(f"NSE:{x}", last.get(x, 0)) for x, u in units.items())
+    from sqlalchemy import select as sql
+    from .kite.store import IndexHolding, Session
+    with Session() as s:
+        cost = {h.symbol: h.avg_price for h in s.scalars(sql(IndexHolding)) if h.qty}
+    book_val = sum(q_ * prices.get(f"NSE:{x}", 0) for x, q_ in book.items())
+    book_cost = sum(q_ * cost.get(x, 0) for x, q_ in book.items())
+    bench = {}
+    for label, ex, sym in BENCHES:
+        k_ = f"{ex}:{sym}"
+        if prices.get(k_) and prev.get(k_):
+            bench[label] = round((prices[k_] / prev[k_] - 1) * 100, 2)
+    return {"nav": round(live_val, 3), "today_pct": round((live_val / close_val - 1) * 100, 2) if close_val else None,
+            "book_value": round(book_val), "book_pnl": round(book_val - book_cost), "bench_today": bench,
+            "at": dt.datetime.now(IST).strftime("%H:%M:%S")}
 
 
 def summary() -> dict:
     from sqlalchemy import select as sql
-    from .kite.store import IndexHolding, IndexNav, IndexOrder, IndexRebalance, Session, init_db
+    from .kite.store import IndexExec, IndexHolding, IndexNav, IndexRebalance, Session, init_db
     init_db()
     st = state()
     with Session() as s:
-        rebs = list(s.scalars(sql(IndexRebalance).order_by(IndexRebalance.made_at.desc()).limit(12)))
+        rebs = list(s.scalars(sql(IndexRebalance).order_by(IndexRebalance.made_at.desc()).limit(15)))
         navs = list(s.scalars(sql(IndexNav).order_by(IndexNav.day)))
         book = list(s.scalars(sql(IndexHolding).where(IndexHolding.qty > 0)))
-        orders = list(s.scalars(sql(IndexOrder).order_by(IndexOrder.placed_at.desc()).limit(40)))
+        execs = list(s.scalars(sql(IndexExec).order_by(IndexExec.day.desc(), IndexExec.id).limit(80)))
     cur = rebs[0] if rebs else None
     by = lambda key: (pd.DataFrame(cur.members).groupby(key).weight.sum().sort_values(ascending=False).round(4).to_dict()
                       if cur and cur.members else {})
-    return {"state": st, "current": cur, "history": rebs, "nav": navs, "book": book, "orders": orders,
-            "by_sector": by("sector"), "by_bucket": by("bucket")}
+    track = []
+    if navs:
+        first, lastn = navs[0], navs[-1]
+        def ret(get, back):
+            old = navs[max(0, len(navs) - 1 - back)] if back else first
+            a, b = get(old), get(lastn)
+            return round((b / a - 1) * 100, 2) if a and b else None
+        rows = [("Kamao Index (paper)", lambda r: r.nav)]
+        rows += [(lbl, (lambda l: lambda r: (r.benches or {}).get(l) or (r.bench if l == "NIFTY 50" else None))(lbl))
+                 for lbl, _, _ in BENCHES]
+        for lbl, get in rows:
+            track.append({"name": lbl, "week": ret(get, 5), "month": ret(get, 21), "since": ret(get, 0)})
+    chart = [{"d": r.day.isoformat(), "nav": r.nav, **{lbl: (r.benches or {}).get(lbl) for lbl, _, _ in BENCHES}}
+             for r in navs[-260:]]
+    return {"state": st, "current": cur, "history": rebs, "nav": navs, "book": book, "execs": execs,
+            "by_sector": by("sector"), "by_bucket": by("bucket"), "track": track, "chart": chart,
+            "scores": st.get("scores") or {}}
