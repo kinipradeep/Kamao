@@ -160,3 +160,44 @@ def test_health_lists_every_feed_and_flags_missing_ones():
     assert "News sentiment (AI)" in feeds and "Market: NIFTY BANK" in feeds and "Market: CRUDEOIL" in feeds
     assert any(r["feed"].startswith(("News headlines", "Public data")) for r in rows)
     assert not next(r for r in rows if r["feed"] == "Market: CRUDEOIL")["ok"]          # nothing synced in tests
+
+
+def test_sentiment_falls_back_to_word_list_and_records_why(monkeypatch, tmp_path):
+    from research_private import llm, sentiment
+    from research_private.kite import settings as ks
+    monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
+
+    class Broken(llm.Provider):
+        def complete_json(self, system, user, max_tokens=2000):
+            raise RuntimeError("401 invalid x-api-key")
+    llm._OVERRIDE["broken"] = Broken("broken", "v1")
+    items = [{"kind": "news", "id": 991, "text": "ACME profit jumps, strong growth", "candidates": ["ACME"],
+              "published_at": dt.datetime(2026, 12, 12, tzinfo=dt.timezone.utc), "known": {"ACME"}}]
+    seen = []
+
+    def pending(provider_id, since, limit=200):
+        seen.append(provider_id)
+        return [dict(i) for i in items]
+    monkeypatch.setattr(sentiment, "pending_items", pending)
+    stored = []
+    monkeypatch.setattr(sentiment, "score", lambda its, p: (sentiment.LAST_ERRORS.append("broken: RuntimeError: 401")
+                                                           or 0) if p.id.startswith("broken") else stored.append(p.id) or 1)
+    try:
+        n = sentiment.run(provider_name="broken")
+    finally:
+        llm._OVERRIDE.pop("broken", None)
+    st = sentiment.last_status()
+    assert n == 1 and [x.split(":")[0] for x in stored] == ["lexicon"] and [x.split(":")[0] for x in seen] == ["broken", "lexicon"]
+    assert st["provider"].startswith("lexicon") and "401" in st["note"] and st["with_stocks"] == 1
+    sentiment.run(provider_name="nonesuch")                                   # not set up: says so
+    assert "word-list" in sentiment.last_status()["note"]
+
+
+def test_health_explains_missing_feeds(monkeypatch, tmp_path):
+    from research_private.kite import settings as ks
+    monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
+    market._save_errors({"USDINR": "InputException: no CDS access"})
+    market._PANEL.clear()
+    rows = {r["feed"]: r for r in market.health()}
+    assert "no CDS access" in rows["Market: USDINR"]["why"]
+    assert rows["News sentiment (AI)"]["why"]

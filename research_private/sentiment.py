@@ -76,6 +76,7 @@ def score(items: list[dict], provider: llm.Provider, batch: int = 20) -> int:
                 results = out.get("items", []) if isinstance(out, dict) else out
             except Exception as e:
                 log.warning("sentiment batch failed (%s): %s", provider.id, e)
+                LAST_ERRORS.append(f"{provider.id}: {type(e).__name__}: {e}"[:240])
                 continue
         by_id = {f"{it['kind']}-{it['id']}": it for it in chunk}
         with PSession() as ps:
@@ -105,16 +106,52 @@ def score(items: list[dict], provider: llm.Provider, batch: int = 20) -> int:
     return n
 
 
+LAST_ERRORS: list[str] = []
+
+
+def _status_file():
+    from .kite import settings as ks
+    return ks.PRIVATE_DIR / "sentiment_status.json"
+
+
+def last_status() -> dict:
+    import json
+    try:
+        return json.loads(_status_file().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def run(hours: int = 48, provider_name: str | None = None) -> int:
+    """Score new headlines and filings. If the AI provider isn't set up or every AI batch fails, the word-list
+    (lexicon) scorer is used instead so sentiment keeps arriving; what happened is saved for the health page."""
+    import json
     import os
     name = provider_name or os.getenv("SENTIMENT_PROVIDER", "anthropic")
+    note = None
     try:
         provider = llm.get(name)
     except ValueError as e:
         log.warning("%s; falling back to lexicon", e)
+        note = f"{e}; using the word-list scorer instead"
         provider = llm.get("lexicon")
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
-    return score(pending_items(provider.id, since), provider)
+    items = pending_items(provider.id, since)
+    LAST_ERRORS.clear()
+    n = score(items, provider)
+    if not n and LAST_ERRORS and not isinstance(provider, llm.Lexicon):
+        note = f"every {provider.id} batch failed ({LAST_ERRORS[0]}); used the word-list scorer instead"
+        provider = llm.get("lexicon")
+        items = pending_items(provider.id, since)
+        n = score(items, provider)
+    st = {"at": dt.datetime.now(dt.timezone.utc).isoformat(), "provider": provider.id, "items": len(items),
+          "with_stocks": sum(1 for i in items if i["candidates"]), "scored": n, "note": note,
+          "errors": LAST_ERRORS[:3]}
+    try:
+        _status_file().write_text(json.dumps(st))
+    except OSError:
+        pass
+    return n
 
 
 def daily(half_life_days: float = 3.0, provider_id: str | None = None, prior: float = 0.15) -> pd.DataFrame:
