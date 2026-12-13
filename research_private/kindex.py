@@ -95,8 +95,9 @@ SECTORS = [   # (broad sector, keywords in the exchange's industry name), checke
 ]
 
 
-def sector_of(industry: str | None) -> str:
-    s = (industry or "").lower()
+def sector_of(industry) -> str:
+    """Broad sector from the exchange's industry name; anything that isn't a name (missing, NaN) is "Others"."""
+    s = industry.lower() if isinstance(industry, str) else ""
     for name, words in SECTORS:
         if any(w in s for w in words):
             return name
@@ -453,8 +454,12 @@ def _member(s_, r, weight, facts, fund, reason, booked=False):
             "volume": round(float(r.volume), 1), "sector_score": round(float(r.sector_score), 1),
             "rank": int(r["rank"]), "sector": r.sector, "bucket": r.bucket,
             "mcap_cr": None if pd.isna(r.mcap_cr) else round(float(r.mcap_cr)),
-            "close": round(float(r.close), 2), "industry": facts.industry.get(s_) if "industry" in facts else None,
+            "close": round(float(r.close), 2), "industry": _text(facts.industry.get(s_)) if "industry" in facts else None,
             "fundamentals": s_ in (fund or {}), "reason": reason, "booked": booked}
+
+
+def _text(v) -> str | None:
+    return v if isinstance(v, str) and v.strip() else None
 
 
 def paper_weights(closes: dict[str, float]) -> dict[str, float]:
