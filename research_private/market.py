@@ -66,11 +66,13 @@ def sync(kite, years: int = 3, today: dt.date | None = None) -> dict[str, int]:
     init_db()
     today = today or dt.date.today()
     out: dict[str, int] = {}
+    errors: dict[str, str] = {}
     for name in dict.fromkeys(INDICES + SECTORS):
         try:
             out[name] = sync_history(kite, name, "day", start=today - dt.timedelta(days=365 * years), today=today)
         except Exception as e:                                     # an index Kite doesn't list: skip, keep going
             log.info("index %s: %s", name, e)
+            errors[name] = f"{type(e).__name__}: {e}"[:240]
             out[name] = -1
     dumps: dict[str, list] = {}
     for name, ex in FUTURES.items():
@@ -85,7 +87,12 @@ def sync(kite, years: int = 3, today: dt.date | None = None) -> dict[str, int]:
             frm, n = (last or today - dt.timedelta(days=365 * years)), 0
             while frm <= today:
                 to = min(frm + dt.timedelta(days=1999), today)
-                rows = kite.historical_data(inst["instrument_token"], frm, to, "day", continuous=True)
+                try:
+                    rows = kite.historical_data(inst["instrument_token"], frm, to, "day", continuous=True)
+                except Exception as e:             # no continuous series: the near contract's own candles
+                    errors[name] = f"continuous series refused ({type(e).__name__}: {e}); used the near contract"[:240]
+                    rows = kite.historical_data(inst["instrument_token"], max(frm, today - dt.timedelta(days=90)),
+                                                to, "day")
                 with Session() as s:
                     have = {d for (d,) in s.execute(select(MarketSeries.day).where(
                         MarketSeries.name == name, MarketSeries.day >= frm, MarketSeries.day <= to))}
@@ -101,8 +108,31 @@ def sync(kite, years: int = 3, today: dt.date | None = None) -> dict[str, int]:
             out[name] = n
         except Exception as e:                                     # MCX / CDS not in this Kite plan: context without it
             log.info("future %s: %s", name, e)
+            errors[name] = f"{type(e).__name__}: {e}"[:240]
             out[name] = -1
+    _save_errors(errors)
     return out
+
+
+def _errors_file():
+    from .kite import settings as ks
+    return ks.PRIVATE_DIR / "market_sync.json"
+
+
+def _save_errors(errors: dict) -> None:
+    import json
+    try:
+        _errors_file().write_text(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "errors": errors}))
+    except OSError:
+        pass
+
+
+def sync_errors() -> dict:
+    import json
+    try:
+        return json.loads(_errors_file().read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 # ------------------------------------------------------------------ panel
@@ -283,37 +313,61 @@ def status() -> dict:
 
 
 def health(now: dt.datetime | None = None) -> list[dict]:
-    """Is each input actually arriving? One row per feed: count in the last day / week and when it last arrived."""
+    """Is each input actually arriving, and if not, why? One row per feed: count in the last day / week, when it
+    last arrived, and the latest run's own message (the agent log, the sentiment run, the market sync)."""
     from sqlalchemy import func, select
     now = now or dt.datetime.now(dt.timezone.utc)
     rows = []
 
-    def add(name, n_day, n_week, last, what):
+    def add(name, n_day, n_week, last, what, why=None):
         stale = last is None or (now - (last if last.tzinfo else last.replace(tzinfo=dt.timezone.utc))) > dt.timedelta(days=3)
         rows.append({"feed": name, "day": n_day, "week": n_week, "last": last.isoformat()[:16] if last else None,
-                     "ok": not stale, "what": what})
+                     "ok": not stale, "what": what, "why": why})
+
+    def agent_note(s, AgentRun, agent):
+        r = s.scalars(select(AgentRun).where(AgentRun.agent == agent).order_by(AgentRun.started_at.desc()).limit(1)).first()
+        if r is None:
+            return "this agent has never run: is the worker container up? (sudo docker compose ps)"
+        when = r.started_at.isoformat()[:16].replace("T", " ")
+        return f"last run {when} UTC: {r.rows} new" + (f"; {r.message}" if r.message else "") + ("" if r.ok else " (failed)")
     try:
-        from invplat.db import Financial, Filing, News, Session as Pub
+        from invplat.db import AgentRun, Company, Financial, Filing, News, Session as Pub
         with Pub() as s:
-            for name, model, col, what in (("News headlines", News, News.published_at, "headline + link, every 10 min"),
-                                           ("Exchange filings", Filing, Filing.fetched_at, "every 15 min, 08:00-22:00"),
-                                           ("Financial results", Financial, Financial.fetched_at, "NSE results / XBRL, 07:40 and 21:40")):
-                rows_ = [s.scalar(select(func.count()).select_from(model).where(col >= now - dt.timedelta(days=d)))
-                         for d in (1, 7)]
-                add(name, *rows_, s.scalar(select(func.max(col))), what)
+            n_comp = s.scalar(select(func.count()).select_from(Company)) or 0
+            add("Company list", n_comp, None, s.scalar(select(func.max(Company.fetched_at))), "NSE / BSE masters, 07:05 weekdays",
+                agent_note(s, AgentRun, "company_master") + ("" if n_comp else
+                "; without it no headline can be tied to a stock"))
+            for name, model, col, what, agent in (
+                    ("News headlines", News, News.published_at, "headline + link, every 10 min", "news"),
+                    ("Exchange filings", Filing, Filing.fetched_at, "NSE announcements, every 15 min 08:00-22:00", "filings"),
+                    ("Financial results", Financial, Financial.fetched_at, "NSE results / XBRL, 07:40 and 21:40", "fundamentals")):
+                c = [s.scalar(select(func.count()).select_from(model).where(col >= now - dt.timedelta(days=d)))
+                     for d in (1, 7)]
+                why = agent_note(s, AgentRun, agent)
+                if agent == "news":
+                    recent = s.scalars(select(News.symbols).where(News.published_at >= now - dt.timedelta(days=1))).all()
+                    why += f"; {sum(1 for x in recent if x)} of {len(recent)} in 24 h name a listed stock"
+                add(name, *c, s.scalar(select(func.max(col))), what, why)
     except Exception as e:
-        rows.append({"feed": "Public data (news, filings, results)", "ok": False, "what": f"not reachable: {e}"[:120]})
+        rows.append({"feed": "Public data (news, filings, results)", "ok": False, "what": f"not reachable: {e}"[:160]})
     try:
+        from . import sentiment
         from .kite.store import SentimentScore, Session
+        st = sentiment.last_status()
+        why = (f"last run {st['at'][:16].replace('T', ' ')} UTC with {st['provider']}: {st['items']} items, "
+               f"{st['with_stocks']} naming a stock, {st['scored']} scored" + (f"; {st['note']}" if st.get("note") else "")
+               ) if st else "no run recorded yet (runs at :20 past each hour, 07:20-22:20)"
         with Session() as s:
             c = [s.scalar(select(func.count()).select_from(SentimentScore).where(SentimentScore.scored_at >= now - dt.timedelta(days=d)))
                  for d in (1, 7)]
-            add("News sentiment (AI)", *c, s.scalar(select(func.max(SentimentScore.scored_at))), "hourly, 07:20-22:20")
+            add("News sentiment (AI)", *c, s.scalar(select(func.max(SentimentScore.scored_at))), "hourly, 07:20-22:20", why)
     except Exception as e:
-        rows.append({"feed": "News sentiment (AI)", "ok": False, "what": str(e)[:120]})
+        rows.append({"feed": "News sentiment (AI)", "ok": False, "what": str(e)[:160]})
     pan = panel()
+    errs = sync_errors()
     for name in ("NIFTY 50", "NIFTY BANK", "INDIA VIX", "GOLD", "CRUDEOIL", "USDINR"):
         last = pan[name].last_valid_index() if name in pan else None
         last = last.to_pydatetime().replace(tzinfo=dt.timezone.utc) if last is not None else None
-        add(f"Market: {name}", None, None, last, "daily close from Kite, 16:05 on days you're logged in")
+        add(f"Market: {name}", None, None, last, "daily close from Kite, 16:05 on days you're logged in",
+            (errs.get("errors") or {}).get(name))
     return rows

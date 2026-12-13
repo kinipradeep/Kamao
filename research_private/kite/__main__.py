@@ -406,6 +406,8 @@ def main(argv=None):
             print(f"{name:20s} {st['days']:5d} days, last {st['last']}")
         for h in market.health():
             print(f"{'ok  ' if h['ok'] else 'LATE'} {h['feed']:28s} 24h {h.get('day')}  7d {h.get('week')}  last {h.get('last')}")
+            if h.get("why"):
+                print(f"     {h['why']}")
     elif a.cmd == "ml":
         from .. import learn_ml
         groups = [a.group] if a.group else list(learn_ml.GROUPS)

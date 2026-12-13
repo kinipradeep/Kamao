@@ -211,12 +211,13 @@ def _seen(urls: list[str]) -> set[str]:
 def run_feeds(feeds: dict | None = None, max_docs: int = MAX_DOCS) -> int:
     """Read NSE's results / annual-report XBRL feeds and store every new filing for companies we track."""
     from .digest import attachment_allowed
-    maps, n, docs = _maps(), 0, 0
+    maps, n, docs, errors = _maps(), 0, 0, []
     for kind, url in (feeds or FEEDS).items():
         try:
             items = feed_items(fetch.get(url, max_bytes=5 * 1024 * 1024).content)
         except Exception as e:                       # one feed down shouldn't stop the other
             log.warning("%s feed unavailable: %s", kind, e)
+            errors.append(f"{kind} feed: {type(e).__name__}: {e}"[:240])
             continue
         links = [i["link"] for i in items if attachment_allowed(i["link"]) and i["link"].lower().endswith(".xml")]
         done = _seen(links)
@@ -228,8 +229,10 @@ def run_feeds(feeds: dict | None = None, max_docs: int = MAX_DOCS) -> int:
                 n += ingest(fetch.get(link, max_bytes=MAX_BYTES).content, link, maps)
             except Exception as e:
                 log.warning("skipped %s: %s", link, e)
+                if len(errors) < 4:
+                    errors.append(f"{link.rsplit('/', 1)[-1]}: {type(e).__name__}: {e}"[:240])
     with Session() as s:
-        s.add(AgentRun(agent="fundamentals", rows=n))
+        s.add(AgentRun(agent="fundamentals", rows=n, ok=not errors or n > 0, message="; ".join(errors) or None))
         s.commit()
     return n
 
