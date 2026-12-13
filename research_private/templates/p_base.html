@@ -29,7 +29,7 @@ label{display:block;margin:8px 0}.row{display:grid;grid-template-columns:repeat(
 <header><a href="/" class="brand">Kamao</a>{% if me.role == 'breakglass' %}<a href="/breakglass">Break-glass</a>{% else %}<nav>
 {{ group("Trade", [("/trade", "Place order"), ("/orders", "Orders"), ("/", "Holdings")]) }}
 {% if res %}{{ group("Research", [("/recommendations", "Recommendations"), ("/ideas", "Ideas"), ("/review", "Review holdings"), ("/research", "Forecasts")] + ([("/screeners", "Screeners"), ("/captures", "Daily capture")] if admin else [])) }}{% endif %}
-{% if admin %}{{ group("Autopilot", [("/autopilot", "Autopilot"), ("/learning", "Learning")]) }}{% endif %}
+{% if admin %}{{ group("Autopilot", [("/autopilot", "Autopilot"), ("/learning", "Learning")]) }}{{ item("/index", "Index") }}{% endif %}
 </nav>{% endif %}
 <details class="menu sp"><summary>{{ me.display_name or me.username }}</summary><div>
 {% if admin %}{{ item("/admin", "Family & limits") }}{% endif %}{{ item("/password", "Password") }}

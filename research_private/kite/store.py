@@ -274,6 +274,75 @@ class Recommendation(Base):
     __table_args__ = (UniqueConstraint("run_on", "horizon", "symbol"),)
 
 
+class IndexState(Base):
+    """Kamao's own index (kindex.py): settings, the paper book and the latest backtest (one row)."""
+    __tablename__ = "index_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    capital: Mapped[float] = mapped_column(Float, default=200000.0)          # rupees the Dhan basket is sized to
+    size: Mapped[int] = mapped_column(Integer, default=30)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)               # weights, caps, bucket mix, cut-offs
+    paper: Mapped[dict] = mapped_column(JSON, default=dict)                  # {"units": {sym: n}, "cash": x, "start": d}
+    backtest: Mapped[dict | None] = mapped_column(JSON)
+    scores: Mapped[dict | None] = mapped_column(JSON)                        # today's scores: members + waiting list
+    updated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IndexRebalance(Base):
+    """One proposal: the full constituent list with weights and reasons. Paper adopts it at the next close;
+    real money only when the owner previews and confirms the Dhan basket."""
+    __tablename__ = "index_rebalance"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    made_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), index=True)
+    asof: Mapped[dt.date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(12))                             # monthly / weekly / manual
+    members: Mapped[list] = mapped_column(JSON)                               # [{symbol, weight, score, ...}]
+    changes: Mapped[dict] = mapped_column(JSON, default=dict)                 # {"added": [...], "removed": [...]}
+    sectors: Mapped[list] = mapped_column(JSON, default=list)                 # sector rotation table that day
+    invested: Mapped[float] = mapped_column(Float, default=1.0)               # < 1 when the market filter is on
+    paper_on: Mapped[dt.date | None] = mapped_column(Date)
+    basket_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IndexNav(Base):
+    __tablename__ = "index_nav"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    day: Mapped[dt.date] = mapped_column(Date, unique=True)
+    nav: Mapped[float] = mapped_column(Float)                                 # paper index, starts at 100
+    bench: Mapped[float | None] = mapped_column(Float)                        # NIFTY 50 rebased to 100
+    benches: Mapped[dict | None] = mapped_column(JSON)                        # NIFTY 500, SENSEX, BSE 500 rebased
+
+
+class IndexHolding(Base):
+    """What the index owns in the owner's Dhan account (its own book: other Dhan holdings are never sold)."""
+    __tablename__ = "index_holding"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), unique=True)
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    avg_price: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class IndexExec(Base):
+    """One stock's buy or sell for a confirmed basket, worked in blocks through the day: each block is a limit
+    order placed at its time, never above `cap` (buys) or below `floor` (sells); an unfilled block is cancelled
+    and its shares roll into the next. What's left at the end of the day is cancelled, not chased."""
+    __tablename__ = "index_exec"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    rebalance_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    account_id: Mapped[int] = mapped_column(Integer)
+    owner_id: Mapped[int] = mapped_column(Integer)
+    day: Mapped[dt.date] = mapped_column(Date, index=True)
+    symbol: Mapped[str] = mapped_column(String(32))
+    side: Mapped[str] = mapped_column(String(4))
+    qty: Mapped[int] = mapped_column(Integer)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    ref_price: Mapped[float] = mapped_column(Float)
+    cap: Mapped[float | None] = mapped_column(Float)          # highest buy price allowed
+    floor: Mapped[float | None] = mapped_column(Float)        # lowest sell price allowed (None: must exit)
+    blocks: Mapped[list] = mapped_column(JSON)                # [{at, qty, offset, order_id, status, filled, limit}]
+    status: Mapped[str] = mapped_column(String(12), default="planned")   # planned / working / done / partial / stopped
+    note: Mapped[str | None] = mapped_column(String(300))
+
+
 class MarketSeries(Base):
     """Daily closes of market-context series Kite has as futures (MCX commodities, USDINR), stitched continuously.
     NSE indices (NIFTY 50, NIFTY BANK, sectors, INDIA VIX) are ordinary daily candles in kite_candles."""

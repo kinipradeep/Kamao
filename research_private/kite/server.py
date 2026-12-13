@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 import pandas as pd
+from urllib.parse import quote_plus
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -793,6 +794,130 @@ def _run_lab():
         _LAB["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
         _LAB["running"], _LAB["finished"] = False, time.time()
+
+
+_INDEX_JOB = {"running": False, "error": None}
+
+
+@app.get("/index", response_class=HTMLResponse)
+def index_page(request: Request, u: PrivateUser = Depends(admin_only)):
+    from .. import kindex
+    return render(request, "p_index.html", u, ix=kindex.summary(), job=_INDEX_JOB, research=True,
+                  msg=request.query_params.get("msg"))
+
+
+@app.get("/api/index/live")
+def index_live(u: PrivateUser = Depends(admin_only)):
+    from .. import kindex
+    return JSONResponse(kindex.live())
+
+
+@app.post("/index/stop")
+def index_stop(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    """Stop working today's plan: open blocks are cancelled at the next pass, nothing new is placed."""
+    check_csrf(request, token)
+    from .store import IndexExec
+    with Session() as s:
+        n = 0
+        for ex in s.query(IndexExec).filter(IndexExec.status.in_(("planned", "working"))):
+            ex.status, ex.note, n = "stopped", "stopped by you", n + 1
+            for b_ in ex.blocks:
+                if b_.get("status") == "open" and b_.get("order_id"):
+                    try:
+                        from .. import trading
+                        trading.client("dhan", ex.account_id, allow_orders=True).cancel_order(variety="regular",
+                                                                                            order_id=b_["order_id"])
+                    except Exception:
+                        pass
+        s.commit()
+    return RedirectResponse(f"/index?msg=Stopped+{n}+plans", 303)
+
+
+@app.post("/index/settings")
+def index_settings(request: Request, token: str = Form(""), capital: str = Form(""), size: str = Form(""),
+                   mix: str = Form(""), w_momentum: str = Form(""), w_quality: str = Form(""), w_volume: str = Form(""),
+                   w_sector: str = Form(""), max_weight: str = Form(""), sector_cap: str = Form(""),
+                   min_value_cr: str = Form(""), large_cr: str = Form(""), mid_cr: str = Form(""), small_cr: str = Form(""),
+                   market_filter: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    """Bounded so a typo can't build something silly; the factor weights are rescaled to add up to 100%."""
+    check_csrf(request, token)
+    from .. import kindex
+    c = kindex.state()["settings"]
+    ws = {k: _num(v, 0, 100, c[k] * 100) / 100 for k, v in (("w_momentum", w_momentum), ("w_quality", w_quality),
+                                                             ("w_volume", w_volume), ("w_sector", w_sector))}
+    tot = sum(ws.values()) or 1.0
+    new = {k: round(v / tot, 4) for k, v in ws.items()}
+    n = int(_num(size, 10, 60, kindex.state()["size"]))
+    try:
+        parts = [max(0, int(x)) for x in mix.replace(",", "/").split("/")]
+        if len(parts) == 4 and sum(parts) > 0:
+            new["mix"] = dict(zip(kindex.BUCKETS, parts))
+    except ValueError:
+        pass
+    new.update(max_weight=_num(max_weight, 2, 15, c["max_weight"] * 100) / 100,
+               sector_cap=_num(sector_cap, 10, 50, c["sector_cap"] * 100) / 100,
+               min_value_cr=_num(min_value_cr, 0.5, 100, c["min_value_cr"]),
+               large_cr=_num(large_cr, 10000, 1000000, c["large_cr"]), mid_cr=_num(mid_cr, 2000, 500000, c["mid_cr"]),
+               small_cr=_num(small_cr, 200, 100000, c["small_cr"]), market_filter=market_filter == "yes")
+    kindex.update(capital=_num(capital, 10000, 1e8, kindex.state()["capital"]), size=n, settings=new)
+    return RedirectResponse("/index?msg=Saved.+Applies+from+the+next+rebuild", 303)
+
+
+@app.post("/index/build")
+def index_build(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import kindex
+    try:
+        r = kindex.propose("manual")
+        msg = f"Rebuilt: {len(r.members)} stocks, {len(r.changes['added'])} in, {len(r.changes['removed'])} out. Paper follows at the next close"
+    except Exception as e:
+        msg = f"Couldn't rebuild: {e}"
+    return RedirectResponse("/index?msg=" + quote_plus(msg[:300]), 303)
+
+
+@app.post("/index/backtest")
+def index_backtest(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    if _INDEX_JOB["running"]:
+        return RedirectResponse("/index?msg=Already+running", 303)
+
+    def work():
+        from .. import kindex
+        _INDEX_JOB.update(running=True, error=None)
+        try:
+            kindex.run_backtest()
+        except Exception as e:
+            _INDEX_JOB["error"] = f"Backtest failed: {type(e).__name__}: {e}"[:300]
+        finally:
+            _INDEX_JOB["running"] = False
+
+    __import__("threading").Thread(target=work, daemon=True).start()
+    return RedirectResponse("/index?msg=Backtest+started:+refresh+in+a+minute", 303)
+
+
+@app.post("/index/basket", response_class=HTMLResponse)
+def index_basket(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import kindex
+    try:
+        pv = kindex.preview_basket(u.id)
+    except kindex.BasketRefused as e:
+        return RedirectResponse("/index?msg=" + quote_plus(str(e)[:300]), 303)
+    return render(request, "p_index_basket.html", u, pv=pv, research=True)
+
+
+@app.post("/index/basket/confirm")
+def index_basket_confirm(request: Request, token: str = Form(""), basket: str = Form(""),
+                         u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import kindex
+    try:
+        out = kindex.confirm_basket(u.id, basket)
+        msg = (f"Planned: {out['planned']} stocks in {out['blocks']} blocks on {out['day'].strftime('%d %b')}. "
+               "Each block goes to Dhan at its time; progress below")
+    except kindex.BasketRefused as e:
+        msg = str(e)
+    return RedirectResponse("/index?msg=" + quote_plus(msg[:300]), 303)
 
 
 @app.get("/autopilot", response_class=HTMLResponse)

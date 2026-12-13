@@ -1,0 +1,13 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>Dhan basket: check and confirm</h2>
+<p class="muted">Moves the index's own holdings on Dhan to rebuild #{{ pv.rebalance }} on a ₹{{ '{:,.0f}'.format(pv.capital) }} basket ({{ '%.0f'|format(pv.invested * 100) }}% invested). Delivery (CNC) limit orders, worked in <b>{{ pv.blocks }} blocks on {{ pv.day.strftime('%a %d %b') }}</b> at {{ pv.times|join(', ') }} IST. Early blocks wait a little inside the market; the last crosses to finish. Buys never above the cap, rebalance and profit sells never below the floor; a stock leaving the index is sold without a floor. Whatever isn't filled by 15:20 is cancelled, not chased. Only shares the index bought are ever sold.</p>
+<table><tr><th>Order</th><th>Price now</th><th>Cap / floor</th><th>Blocks</th><th>Value</th><th>Checks</th></tr>
+{% for o in pv.orders %}<tr><td class="{{ 'neg' if o.side == 'SELL' else 'pos' }}"><b>{{ o.side }} {{ o.qty }} {{ o.symbol }}</b>{% if o.exit %}<br><span class="muted">leaving the index</span>{% endif %}</td><td>₹{{ o.ltp }}</td>
+<td>{% if o.cap %}≤ ₹{{ o.cap }}{% elif o.floor %}≥ ₹{{ o.floor }}{% else %}<span class="muted">no floor</span>{% endif %}</td>
+<td class="muted">{% for b in o.blocks %}{{ b.at }}: {{ b.qty }} at {{ '%+.1f'|format(b.offset * 100) }}%<br>{% endfor %}</td>
+<td>₹{{ '{:,.0f}'.format(o.qty * o.ltp) }}</td><td>{% if o.problems %}<span class="err">{{ o.problems|join('; ') }}</span>{% else %}ok{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">Nothing to do: the index's Dhan holdings already match.</td></tr>{% endfor %}</table>
+<p>Buys ₹{{ '{:,.0f}'.format(pv.buy_value) }} · sells ₹{{ '{:,.0f}'.format(pv.sell_value) }} · available on Dhan ₹{{ '{:,.0f}'.format(pv.equity) }}</p>
+{% if pv.problems %}<div class="err"><b>Can't send this basket:</b><ul>{% for p in pv.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
+{% if pv.token %}<form method="post" action="/index/basket/confirm"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="basket" value="{{ pv.token }}">
+<p class="muted">Valid for 5 minutes. Confirming approves this whole plan: Kamao places each block at its time without asking again. You can stop it from the Index tab.</p><button class="btn">Confirm the plan — {{ pv.orders|length }} stocks, {{ pv.blocks }} blocks</button></form>
+{% else %}<a class="btn ghost" href="/index">Back</a>{% endif %}</div>{% endblock %}
