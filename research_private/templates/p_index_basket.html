@@ -1,0 +1,10 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>Dhan basket: check and confirm</h2>
+<p class="muted">Moves the index's own holdings on Dhan to rebuild #{{ pv.rebalance }}: ₹{{ '{:,.0f}'.format(pv.capital) }} × {{ '%.0f'|format(pv.invested * 100) }}% invested. Delivery (CNC), limit orders 0.5% from the last price; sales go first. Only shares the index bought are ever sold; your other Dhan holdings are left alone.{% if pv.variety == 'amo' %} The market is closed, so these go as after-market orders.{% endif %}</p>
+<table><tr><th>Order</th><th>Last price</th><th>Limit</th><th>Value</th><th>Checks</th></tr>
+{% for o in pv.orders %}<tr><td class="{{ 'neg' if o.side == 'SELL' else 'pos' }}"><b>{{ o.side }} {{ o.qty }} {{ o.symbol }}</b></td><td>₹{{ o.ltp }}</td><td>₹{{ o.price }}</td><td>₹{{ '{:,.0f}'.format(o.qty * o.price) }}</td><td>{% if o.problems %}<span class="err">{{ o.problems|join('; ') }}</span>{% else %}ok{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">Nothing to do: the index's Dhan holdings already match.</td></tr>{% endfor %}</table>
+<p>Buys ₹{{ '{:,.0f}'.format(pv.buy_value) }} · sells ₹{{ '{:,.0f}'.format(pv.sell_value) }} · available on Dhan ₹{{ '{:,.0f}'.format(pv.equity) }}</p>
+{% if pv.problems %}<div class="err"><b>Can't send this basket:</b><ul>{% for p in pv.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
+{% if pv.token %}<form method="post" action="/index/basket/confirm"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="basket" value="{{ pv.token }}">
+<p class="muted">Valid for 5 minutes. {{ pv.orders|length }} orders are sent one after another.</p><button class="btn">Confirm — send {{ pv.orders|length }} orders to Dhan</button></form>
+{% else %}<a class="btn ghost" href="/index">Back</a>{% endif %}</div>{% endblock %}

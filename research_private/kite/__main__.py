@@ -235,6 +235,51 @@ def schedule():
     sch.add_job(lab_job, "cron", day_of_week="sat", hour=6, minute=10)                         # weekly backtests
     # manual orders: place the stop-loss once the entry has filled
     sch.add_job(stops_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
+
+    def index_job():
+        """Kamao Index after the close: monthly reselection on the month's last trading day, exit checks on
+        Fridays (a proposal only if a member must leave), then the paper book is valued. Orders only on confirm."""
+        import datetime as dt
+        from .. import kindex
+        today = dt.datetime.now(kindex.IST).date()
+        try:
+            if kindex.latest_rebalance() is not None:
+                if kindex.is_month_end(today):
+                    r = kindex.propose("monthly")
+                    logging.info("index: monthly proposal %s", r.id if r else None)
+                elif today.weekday() == 4:
+                    r = kindex.propose("weekly")
+                    logging.info("index: weekly check %s", f"proposal {r.id}" if r else "no exits")
+                logging.info("index nav: %s", kindex.update_nav(today))
+        except Exception:
+            logging.exception("index job failed")
+
+    def index_orders_job():
+        from sqlalchemy import select
+        from .. import kindex
+        try:
+            from .store import PrivateUser, Session
+            with Session() as s:
+                admin = s.scalar(select(PrivateUser.id).where(PrivateUser.role == "admin"))
+            if admin:
+                kindex.poll_orders(owner_id=admin)
+        except Exception as e:
+            logging.info("index orders: %s", e)
+
+    def index_weekly():
+        """Saturday: three years of daily candles for the index universe, then the backtest."""
+        from .. import kindex
+        try:
+            if auth.status()["logged_in"]:
+                logging.info("index backfill: %s candles", kindex.backfill(get_client(), kindex.universe()))
+            res = kindex.run_backtest()
+            logging.info("index backtest: %s", {k: v.get("cagr") for k, v in res.items() if isinstance(v, dict)})
+        except Exception:
+            logging.exception("index backtest failed")
+
+    sch.add_job(index_job, "cron", day_of_week="mon-fri", hour=16, minute=30)
+    sch.add_job(index_orders_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*/3", max_instances=1, coalesce=True)
+    sch.add_job(index_weekly, "cron", day_of_week="sat", hour=8, minute=10)
     logging.info("private scheduler started")
     sch.start()
 

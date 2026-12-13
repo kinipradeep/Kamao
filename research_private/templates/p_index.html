@@ -1,0 +1,58 @@
+{% extends "p_base.html" %}{% block body %}{% set st = ix.state %}{% set c = st.settings %}{% set cur = ix.current %}
+<div class="card"><h2 style="margin:0">Kamao Index</h2>
+<p class="muted">Your own index of {{ st.size }} stocks across sectors and sizes, aiming to beat NIFTY 50. Each stock is scored on momentum ({{ '%.0f'|format(c.w_momentum * 100) }}%), quality from exchange filings ({{ '%.0f'|format(c.w_quality * 100) }}%), volume accumulation ({{ '%.0f'|format(c.w_volume * 100) }}%) and sector strength ({{ '%.0f'|format(c.w_sector * 100) }}%). The index is rebuilt on the month's last trading day, checked for exits every Friday, and held on paper automatically. Real Dhan orders go only when you preview the basket and confirm it. Scores are model output, not advice.</p>
+{% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
+<div class="row">
+<div class="card" style="margin:0"><div class="muted">Paper index (started at 100)</div><div class="big">{{ '%.1f'|format(ix.nav[-1].nav) if ix.nav else '—' }}</div><div class="muted">NIFTY 50 on the same scale: {{ '%.1f'|format(ix.nav[-1].bench) if ix.nav and ix.nav[-1].bench else '—' }}{% if ix.nav %} · since {{ ix.nav[0].day.strftime('%d %b %Y') }}{% endif %}</div></div>
+<div class="card" style="margin:0"><div class="muted">Latest rebuild</div><div class="big">{{ cur.asof.strftime('%d %b') if cur else '—' }}</div><div class="muted">{% if cur %}{{ cur.kind }} · {{ cur.members|length }} stocks · {{ '%.0f'|format(cur.invested * 100) }}% invested{% if cur.invested < 1 %} (market filter on: NIFTY 50 under its 200-day average and down over 6 months){% endif %}{% else %}not built yet{% endif %}</div></div>
+<div class="card" style="margin:0"><div class="muted">Dhan basket</div><div class="big">₹{{ '{:,.0f}'.format(st.capital) }}</div><div class="muted">{% if cur and cur.basket_at %}sent {{ cur.basket_at.strftime('%d %b %H:%M') }}{% elif cur %}this rebuild hasn't been sent to Dhan{% endif %} · {{ ix.book|length }} stocks held by the index</div></div>
+</div>
+<div class="row">
+<form method="post" action="/index/build"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Rebuild now</button></form>
+{% if cur %}<form method="post" action="/index/basket"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn">Preview Dhan basket</button></form>{% endif %}
+<form method="post" action="/index/backtest"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost" {{ 'disabled' if job.running }}>{{ 'Backtest running…' if job.running else 'Run backtest' }}</button></form>
+</div>{% if job.error %}<p class="err">{{ job.error }}</p>{% endif %}</div>
+
+{% if cur %}
+<div class="card"><h3>Constituents</h3><table><tr><th>Stock</th><th>Weight</th><th>Score</th><th>Momentum</th><th>Quality</th><th>Volume</th><th>Sector</th><th>Size</th><th>Why</th></tr>
+{% for m in cur.members %}<tr><td><b>{{ m.symbol }}</b><br><span class="muted">{{ m.industry or '' }}</span></td><td>{{ '%.1f'|format(m.weight * 100) }}%</td><td>{{ m.score }}</td><td>{{ m.momentum }}</td><td>{{ m.quality }}{% if not m.fundamentals %} <span class="muted">(no filings: neutral)</span>{% endif %}</td><td>{{ m.volume }}</td><td>{{ m.sector }} <span class="muted">({{ m.sector_score }})</span></td><td>{{ m.bucket }}{% if m.mcap_cr %}<br><span class="muted">₹{{ '{:,.0f}'.format(m.mcap_cr) }} cr</span>{% endif %}</td><td class="muted">{{ m.reason }}</td></tr>{% endfor %}</table>
+<div class="row"><div><b>By sector</b><table>{% for k, v in ix.by_sector.items() %}<tr><td>{{ k }}</td><td>{{ '%.1f'|format(v * 100) }}%</td></tr>{% endfor %}</table></div>
+<div><b>By size</b><table>{% for k, v in ix.by_bucket.items() %}<tr><td>{{ k }}</td><td>{{ '%.1f'|format(v * 100) }}%</td></tr>{% endfor %}</table></div>
+<div><b>Changes this rebuild</b><table>{% for s, why in cur.changes.removed.items() %}<tr><td class="neg">− {{ s }}</td><td class="muted">{{ why }}</td></tr>{% endfor %}{% for s, why in cur.changes.added.items() %}<tr><td class="pos">+ {{ s }}</td><td class="muted">{{ why }}</td></tr>{% endfor %}</table></div></div></div>
+
+<div class="card"><h3>Sector rotation</h3><p class="muted">Each sector's median 3- and 6-month strength against the others. The weakest {{ c.avoid_sectors }} take no new stocks; the top third score highest.</p>
+<table><tr><th>Sector</th><th>Stocks scored</th><th>Strength</th><th>Status</th></tr>{% for r in cur.sectors %}<tr><td>{{ r.sector }}</td><td>{{ r.stocks }}</td><td>{{ r.strength if r.strength is not none else '—' }}</td><td class="{{ 'pos' if r.status == 'overweight' else 'neg' if r.status == 'avoid' else '' }}">{{ r.status }}</td></tr>{% endfor %}</table></div>
+{% endif %}
+
+<div class="card"><h3>Backtest</h3>{% set bt = st.backtest %}
+{% if bt %}<p class="muted">{{ bt.note }} Last run {{ bt.at[:16]|replace('T', ' ') }} UTC.</p>
+<table><tr><th>Version</th><th>Period</th><th>CAGR</th><th>Volatility</th><th>Worst fall</th><th>Sharpe</th><th>Months beating NIFTY 50</th><th>Turnover / year</th></tr>
+{% for key, label in [('full', 'Kamao Index'), ('no_rotation', 'without sector rotation'), ('no_filter', 'without the market filter')] %}{% set r = bt[key] %}
+{% if r and not r.error %}<tr><td><b>{{ label }}</b></td><td>{{ r.start }} → {{ r.end }}</td><td>{{ '%.1f'|format(r.cagr * 100) }}%</td><td>{{ '%.1f'|format(r.volatility * 100) }}%</td><td class="neg">{{ '%.1f'|format(r.max_drawdown * 100) }}%</td><td>{{ r.sharpe }}</td><td>{{ '%.0f'|format((r.months_beating_benchmark or 0) * 100) }}%</td><td>{{ '%.1f'|format(r.turnover_per_year) }}×</td></tr>
+{% elif r %}<tr><td>{{ label }}</td><td colspan="7" class="muted">{{ r.error }}</td></tr>{% endif %}{% endfor %}
+{% set f = bt.full %}{% if f and f.benchmark %}<tr><td>NIFTY 50</td><td></td><td>{{ '%.1f'|format(f.benchmark.cagr * 100) }}%</td><td>{{ '%.1f'|format(f.benchmark.volatility * 100) }}%</td><td class="neg">{{ '%.1f'|format(f.benchmark.max_drawdown * 100) }}%</td><td>{{ f.benchmark.sharpe }}</td><td></td><td></td></tr>{% endif %}
+{% if f and f.equal_weight_universe %}<tr><td>All liquid stocks, equal weight</td><td></td><td>{{ '%.1f'|format(f.equal_weight_universe.cagr * 100) }}%</td><td>{{ '%.1f'|format(f.equal_weight_universe.volatility * 100) }}%</td><td class="neg">{{ '%.1f'|format(f.equal_weight_universe.max_drawdown * 100) }}%</td><td>{{ f.equal_weight_universe.sharpe }}</td><td></td><td></td></tr>{% endif %}</table>
+{% else %}<p class="muted">Not run yet. It runs every Saturday after downloading three years of daily candles, or press Run backtest.</p>{% endif %}</div>
+
+<div class="card"><h3>Settings</h3><form method="post" action="/index/settings"><input type="hidden" name="token" value="{{ csrf }}">
+<div class="row"><label>Dhan basket size (₹)<input name="capital" type="number" step="10000" value="{{ '%.0f'|format(st.capital) }}"></label>
+<label>Stocks<input name="size" type="number" min="10" max="60" value="{{ st.size }}"></label>
+<label>Large / mid / small / micro<input name="mix" value="{{ c.mix.large }}/{{ c.mix.mid }}/{{ c.mix.small }}/{{ c.mix.micro }}"></label></div>
+<div class="row"><label>Momentum %<input name="w_momentum" type="number" step="5" value="{{ '%.0f'|format(c.w_momentum * 100) }}"></label>
+<label>Quality %<input name="w_quality" type="number" step="5" value="{{ '%.0f'|format(c.w_quality * 100) }}"></label>
+<label>Volume %<input name="w_volume" type="number" step="5" value="{{ '%.0f'|format(c.w_volume * 100) }}"></label>
+<label>Sector %<input name="w_sector" type="number" step="5" value="{{ '%.0f'|format(c.w_sector * 100) }}"></label></div>
+<div class="row"><label>Max per stock %<input name="max_weight" type="number" step="0.5" value="{{ c.max_weight * 100 }}"></label>
+<label>Max per sector %<input name="sector_cap" type="number" step="5" value="{{ c.sector_cap * 100 }}"></label>
+<label>Min traded per day (₹ cr)<input name="min_value_cr" type="number" step="0.5" value="{{ c.min_value_cr }}"></label></div>
+<div class="row"><label>Large cap from (₹ cr)<input name="large_cr" type="number" step="1000" value="{{ '%.0f'|format(c.large_cr) }}"></label>
+<label>Mid cap from (₹ cr)<input name="mid_cr" type="number" step="1000" value="{{ '%.0f'|format(c.mid_cr) }}"></label>
+<label>Small cap from (₹ cr)<input name="small_cr" type="number" step="500" value="{{ '%.0f'|format(c.small_cr) }}"></label></div>
+<label><input type="checkbox" name="market_filter" value="yes" style="width:auto" {{ 'checked' if c.market_filter }}> Market filter: invest only {{ '%.0f'|format(c.defensive_invested * 100) }}% when NIFTY 50 is below its 200-day average and down over 6 months</label>
+<p class="muted">The size cut-offs follow AMFI's ranks (top 100 large, 101–250 mid); update them when AMFI publishes its list each January and July. Changes apply from the next rebuild.</p>
+<button class="btn ghost">Save settings</button></form></div>
+
+{% if ix.orders %}<div class="card"><h3>Dhan orders</h3><table><tr><th>When</th><th>Order</th><th>Status</th><th>Note</th></tr>{% for o in ix.orders %}<tr><td>{{ o.placed_at.strftime('%d %b %H:%M') }}</td><td>{{ o.side }} {{ o.qty }} {{ o.symbol }} @ ₹{{ o.price }}</td><td>{{ o.status }}{% if o.filled %} ({{ o.filled }} filled){% endif %}</td><td class="muted">{{ o.note or '' }}</td></tr>{% endfor %}</table></div>{% endif %}
+
+{% if ix.history|length > 1 %}<div class="card"><h3>History</h3><table><tr><th>Date</th><th>Kind</th><th>Added</th><th>Removed</th><th>Invested</th><th>Paper from</th></tr>{% for r in ix.history %}<tr><td>{{ r.asof.strftime('%d %b %Y') }}</td><td>{{ r.kind }}</td><td>{{ r.changes.added|length }}</td><td>{{ r.changes.removed|length }}</td><td>{{ '%.0f'|format(r.invested * 100) }}%</td><td>{{ r.paper_on.strftime('%d %b') if r.paper_on else 'next close' }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

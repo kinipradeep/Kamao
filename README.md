@@ -196,6 +196,28 @@ A separate service with its own database, served by Caddy on port 443 at its own
 
 **Trailing stops.** A stop that trails only ever tightens. When the trade is up by what it risked (1R), the stop moves to breakeven plus charges. Past 1.5R it follows the price: intraday, under the last 15-minute low or VWAP, whichever is higher; delivery, under the 10-day low or 2.5 ATR below the best price, whichever is higher. Shorts mirror this. A trailing trade has no fixed target, so it can run. The lab runs every swing and day-trade test twice, with fixed exits and with trailing (`…_trail`). The Autopilot trails a style, on paper and with real money alike, only if the trailing version passed and beat the fixed exits out of sample. The broker's stop (SL order, GTT or Dhan Forever order) is changed in place and logged in the order audit; if the broker refuses, the old stop stays. Exits that came from a moved stop show as *trail*. On the order ticket, **Trail my stop-loss** does the same for your own trades; Orders lists them. Dhan's modify calls follow DhanHQ v2 but haven't been tried against a live account yet, so test one small Dhan trade (or Dhan's sandbox) first.
 
+**Kamao Index (Index tab).** Your own index of 30 stocks across sectors and sizes, aiming to beat NIFTY 50.
+
+How stocks are scored, as percentiles across the liquid scan universe:
+- **Momentum (40%):** NSE's normalised momentum score, which is 6- and 12-month returns divided by 1-year volatility. Kamao skips the latest month, as MSCI does.
+- **Quality (30%):** ROE, ROCE, debt/equity (not used for lenders), operating cash flow / profit and profit growth, from exchange filings.
+- **Volume accumulation (15%):** 20-day vs 120-day traded value, and volume on up days vs down days.
+- **Sector rotation (15%):** each sector's 3- and 6-month strength against the other sectors. The weakest two sectors take no new stocks.
+
+Who gets in and who leaves:
+- **Entry checks:** price above its 200-day average, a positive 6-month return, at least ₹2 cr traded a day, promoter pledge ≤ 25%, and news sentiment above −0.4.
+- **Size mix:** 12 large / 9 mid / 6 small / 3 micro, at most 5 stocks per sector. Market cap is shares (from filings) × price, with cut-offs editable in settings to match AMFI's list.
+- **Weights:** follow the score, between 1.5% and 6% per stock and at most 25% per sector.
+- **Monthly rebuild (last trading day):** a member keeps its place while it ranks within 1.5 × 30.
+- **Weekly exits (Fridays):** a member leaves when it falls below its 200-day average and 15% under its 3-month high, drops beyond rank 60, or fails the quality, pledge or news checks.
+- **Market filter:** when NIFTY 50 is below its 200-day average and down over 6 months, only 70% is invested.
+- **Trading band:** a kept stock isn't resized unless it is more than 1 point off its target weight.
+
+Running it:
+- **Paper:** paper follows each rebuild at the next close, and the tab charts it against NIFTY 50.
+- **Real money:** goes through Dhan only as a basket you preview and confirm in one tap. Delivery limit orders, 0.5% from the last price, sales first. Only shares the index itself bought are ever sold. Every order goes through the same account limits and order audit as a manual order, so raise "orders per day" and "max position %" for the Dhan account if the basket is refused.
+- **Backtest:** every Saturday Kamao downloads three years of daily candles and backtests the index on them, plus two variants (without sector rotation, without the market filter), against NIFTY 50 and an equal-weight universe. It uses price factors only, because past filings aren't point-in-time. The universe is today's stocks, so the result is flattered by survivorship bias.
+
 **Market context.** Every weekday at 16:05, on days you're logged in, Kamao downloads daily closes for NIFTY 50, NIFTY BANK, FIN NIFTY, nine sector indices and INDIA VIX. It also downloads MCX gold, silver, crude, natural gas and copper, plus USDINR, as Kite's continuous near-month futures. For each stock it works out:
 - which sector index it has moved with most over the last 250 days;
 - its 250-day beta to each commodity and to USDINR;

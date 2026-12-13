@@ -1014,3 +1014,47 @@ def test_live_prices_endpoint_and_page_hooks(people, fake, monkeypatch):
     monkeypatch.setattr("research_private.kite.client.get_client", down)
     r = admin.get("/api/quotes?s=WIPRO").json()
     assert r["prices"] == {} and "no session" in r["error"]                     # the page says why, no 500
+
+
+# ------------------------------------------------------------------ Kamao Index page
+def test_index_page_settings_and_rebuild(people, fake, monkeypatch):
+    from research_private import kindex
+    from research_private.kite import server
+    from research_private.kite.store import IndexRebalance, IndexState, Session
+    server._tries.clear()
+    with Session() as s:
+        s.query(IndexRebalance).delete()
+        s.query(IndexState).delete()
+        s.commit()
+    admin, _ = _admin_client(server.app)
+    page = admin.get("/index").text
+    assert "Kamao Index" in page and "Rebuild now" in page and "Not run yet" in page
+    assert 'href="/index"' in admin.get("/").text
+    tok = _tok(admin, "/index")
+    admin.post("/index/settings", data={"token": tok, "capital": "300000", "size": "999", "mix": "10/10/6/4",
+                                       "w_momentum": "50", "w_quality": "50", "w_volume": "0", "w_sector": "0",
+                                       "max_weight": "40", "market_filter": "yes"})
+    st = kindex.state()
+    c = st["settings"]
+    assert st["capital"] == 300000 and st["size"] == 60 and c["mix"] == {"large": 10, "mid": 10, "small": 6, "micro": 4}
+    assert c["w_momentum"] == 0.5 and c["w_volume"] == 0 and c["max_weight"] == 0.15 and c["market_filter"]
+    monkeypatch.setattr(kindex, "propose", lambda kind="monthly", **kw: (_ for _ in ()).throw(RuntimeError("No daily candles yet")))
+    r = admin.post("/index/build", data={"token": tok}, follow_redirects=True)
+    assert "No daily candles yet" in r.text
+    with Session() as s:
+        s.add(IndexRebalance(made_at=kindex.dt.datetime.now(kindex.dt.timezone.utc), asof=kindex.dt.date(2026, 12, 11),
+                             kind="manual", invested=0.7, changes={"added": {"AAA": "rank 1"}, "removed": {}},
+                             sectors=[{"sector": "IT", "stocks": 9, "strength": 70.0, "status": "overweight"}],
+                             members=[{"symbol": "AAA", "weight": 1.0, "score": 80, "momentum": 90, "quality": 50,
+                                       "volume": 60, "sector_score": 70, "rank": 1, "sector": "IT", "bucket": "large",
+                                       "mcap_cr": 150000, "close": 100, "industry": "IT Services", "fundamentals": False,
+                                       "reason": "rank 1"}]))
+        s.commit()
+    page = admin.get("/index").text
+    assert "AAA" in page and "market filter on" in page and "Preview Dhan basket" in page and "overweight" in page
+    r = admin.post("/index/basket", data={"token": tok}, follow_redirects=True)
+    assert "Dhan" in r.text                                   # no Dhan account linked: refused with a reason
+    with Session() as s:
+        s.query(IndexRebalance).delete()
+        s.query(IndexState).delete()
+        s.commit()
