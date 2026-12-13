@@ -298,3 +298,14 @@ def test_small_drifts_in_kept_stocks_are_not_traded():
     orders = kindex.plan(target, 100000, 1.0, book={"A": 50, "B": 165}, held={"A": 50, "B": 165},
                          ltp={"A": 1000, "B": 300}, band=0.01)
     assert orders == []                                     # B off by one share (₹300 < ₹1,000 band)
+
+
+def test_missing_industries_are_others_not_an_error(fresh):
+    C, V, sec, facts, bench = market()
+    facts = facts.assign(industry=[np.nan if i % 3 else "Private Sector Bank" for i in range(len(facts))])
+    assert kindex.sector_of(float("nan")) == "Others" and kindex.sector_of(None) == "Others"
+    kindex.update(settings={"min_value_cr": 0.5})
+    r = kindex.propose("manual", prices=(C, V), facts=facts, fund={}, sentiment={}, bench=bench)
+    assert r and all(m["industry"] in (None, "Private Sector Bank") for m in r.members)
+    import json
+    json.dumps(r.members, allow_nan=False)                 # Postgres JSON rejects NaN
