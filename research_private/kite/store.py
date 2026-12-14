@@ -7,7 +7,23 @@ from sqlalchemy import (JSON, BigInteger, Boolean, Date, DateTime, Float, Foreig
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from . import settings
 
-engine = create_engine(settings.PRIVATE_DATABASE_URL, pool_pre_ping=True, future=True)
+_sqlite = settings.PRIVATE_DATABASE_URL.startswith("sqlite")
+engine = create_engine(settings.PRIVATE_DATABASE_URL, pool_pre_ping=True, future=True,
+                       connect_args={"timeout": 30} if _sqlite else {})
+if _sqlite:
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(conn, _record):
+        """The web app and the scheduler share this file. WAL lets readers and one writer work at the same time
+        (no more "database is locked" while a long job reads), and a writer waits up to 30 s for another."""
+        cur = conn.cursor()
+        try:
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cur.close()
 Session = sessionmaker(engine, expire_on_commit=False)
 now = lambda: dt.datetime.now(dt.timezone.utc)
 

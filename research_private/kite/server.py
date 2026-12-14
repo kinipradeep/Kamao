@@ -796,7 +796,7 @@ def _run_lab():
         _LAB["running"], _LAB["finished"] = False, time.time()
 
 
-_INDEX_JOB = {"running": False, "error": None}
+_INDEX_JOB = {"running": False, "error": None, "building": False, "built": None}
 
 
 @app.get("/index", response_class=HTMLResponse)
@@ -865,14 +865,25 @@ def index_settings(request: Request, token: str = Form(""), capital: str = Form(
 
 @app.post("/index/build")
 def index_build(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    """Runs in the background (scoring ~500 stocks takes a while); the page shows the result when it's done."""
     check_csrf(request, token)
-    from .. import kindex
-    try:
-        r = kindex.propose("manual")
-        msg = f"Rebuilt: {len(r.members)} stocks, {len(r.changes['added'])} in, {len(r.changes['removed'])} out. Paper follows at the next close"
-    except Exception as e:
-        msg = f"Couldn't rebuild: {e}"
-    return RedirectResponse("/index?msg=" + quote_plus(msg[:300]), 303)
+    if _INDEX_JOB["building"]:
+        return RedirectResponse("/index?msg=A+rebuild+is+already+running", 303)
+
+    def work():
+        from .. import kindex
+        _INDEX_JOB.update(building=True, built=None)
+        try:
+            r = kindex.propose("manual")
+            _INDEX_JOB["built"] = (f"Rebuilt: {len(r.members)} stocks, {len(r.changes['added'])} in, "
+                                   f"{len(r.changes['removed'])} out. Paper follows at the next close")
+        except Exception as e:
+            _INDEX_JOB["built"] = f"Couldn't rebuild: {type(e).__name__}: {e}"[:300]
+        finally:
+            _INDEX_JOB["building"] = False
+
+    __import__("threading").Thread(target=work, daemon=True).start()
+    return RedirectResponse("/index?msg=Rebuilding:+refresh+in+a+minute", 303)
 
 
 @app.post("/index/backtest")
