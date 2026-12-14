@@ -10,7 +10,8 @@ How a stock is scored (percentiles 0-100 across the liquid universe, point-in-ti
                  the companies' own exchange filings (exchange_fundamentals). Missing = neutral 50
   volume   15%   accumulation: 20-day vs 120-day traded value, and volume on up days vs down days (50 days)
   sector   15%   sector rotation: each sector's median 3- and 6-month strength vs the other sectors
-Entry needs: enough liquidity, a year of history, price above its 200-day average, a positive 6-month return,
+Only companies are scored: ETFs, liquid / debt funds and index trackers are left out (exchange company list, Kite
+names, and at least 12% yearly volatility). Entry needs: enough liquidity, a year of history, price above its 200-day average, a positive 6-month return,
 a sector outside the weakest two, and (where known) ROE >= 0, debt/equity <= 2 (non-lenders), cash flow >= 0,
 promoter pledge <= 25% and news sentiment above -0.4.
 A member leaves when it falls below its 200-day average AND 15% under its 3-month high, drops below rank 2 x N,
@@ -65,6 +66,7 @@ DEFAULTS = {
     "block_value": 15000.0,  # about this many rupees per block (1-4 blocks per stock)
     "buy_cap": 0.015,        # never pay more than 1.5% above the price at confirmation
     "sell_floor": 0.015,     # profit-booking / rebalance sells never below 1.5% under it (exits have no floor)
+    "min_vol": 0.12,         # a stock moving less than 12% a year is a fund-like instrument, not a company
 }
 BENCHES = [("NIFTY 50", "NSE", "NIFTY 50"), ("NIFTY 500", "NSE", "NIFTY 500"), ("SENSEX", "BSE", "SENSEX"),
            ("BSE 500", "BSE", "BSE500")]                     # (shown as, exchange, Kite trading symbol)
@@ -187,6 +189,37 @@ def sync_benchmarks(kite, years: int = 3) -> dict[str, int]:
     return out
 
 
+_FUND_NAME = re.compile(r"\bETF\b|BEES|\bFUND\b|\bINDEX\b|LIQUID|\bGILT\b|\bBOND\b|\bSDL\b|MONEY MARKET|OVERNIGHT")
+_FUND_SYMBOL = re.compile(r"(BEES|ETF|IETF|LIQUID|GILT)$|^(LIQUID|GOLD|SILVER)(BEES|ETF|CASE|IETF|ADD)|CASE$")
+
+
+def equities_only(symbols: list[str]) -> list[str]:
+    """Companies only: ETFs, liquid / debt funds and index trackers are dropped. A symbol must be in the exchange's
+    company list (when it's loaded) and its Kite name must not read like a fund. Liquid ETFs barely move, so their
+    risk-adjusted momentum looks enormous; without this filter they fill the index."""
+    from sqlalchemy import select as sql
+    from .kite.store import Instrument, Session
+    with Session() as s:
+        names = dict(s.execute(sql(Instrument.tradingsymbol, Instrument.name)
+                               .where(Instrument.exchange == "NSE", Instrument.tradingsymbol.in_(symbols))).all())
+    companies: set[str] = set()
+    try:
+        from invplat.db import Company, Session as Pub
+        with Pub() as s:
+            companies = {x for (x,) in s.execute(sql(Company.nse_symbol).where(Company.nse_symbol.is_not(None)))}
+    except Exception as e:
+        log.info("company list unavailable: %s", e)
+    use_list = len(companies) >= 500
+    out = []
+    for sym in symbols:
+        if _FUND_SYMBOL.search(sym) or _FUND_NAME.search((names.get(sym) or "").upper()):
+            continue
+        if use_list and sym not in companies:
+            continue
+        out.append(sym)
+    return out
+
+
 def universe() -> list[str]:
     from . import scanner
     from .kite.store import IndexRebalance, Session, init_db
@@ -197,7 +230,7 @@ def universe() -> list[str]:
         last = s.scalars(select(IndexRebalance).order_by(IndexRebalance.made_at.desc()).limit(1)).first()
     if last:
         syms += [m["symbol"] for m in last.members]
-    return list(dict.fromkeys(syms))
+    return equities_only(list(dict.fromkeys(syms)))
 
 
 # ------------------------------------------------------------------ factors
@@ -208,6 +241,7 @@ class Factors:
         self.C, self.V = C, V
         R = C.pct_change(fill_method=None)
         vol = R.rolling(252, min_periods=200).std() * math.sqrt(252)
+        self.vol = vol
         self.m6 = (C.shift(21) / C.shift(147) - 1) / vol
         self.m12 = (C.shift(21) / C.shift(273) - 1) / vol
         self.r6 = C.shift(21) / C.shift(147) - 1
@@ -238,9 +272,10 @@ def score_day(f: Factors, i: int, sectors: pd.Series, conf: dict, quality: pd.Se
     """Scores on row i of the price matrices. Returns (table per eligible-for-scoring symbol, sector table)."""
     row = lambda m: m.iloc[i]
     liq_min = (conf["min_value_cr"] if min_value_cr is None else min_value_cr) * 1e7
-    ok = row(f.liq).ge(liq_min) & row(f.m12).notna() & row(f.m6).notna()
+    ok = (row(f.liq).ge(liq_min) & row(f.m12).notna() & row(f.m6).notna()
+          & row(f.vol).ge(conf.get("min_vol", 0.0)))          # fund-like instruments aren't scored at all
     t = pd.DataFrame({"close": row(f.C), "liq": row(f.liq), "r6": row(f.r6), "sma200": row(f.sma200),
-                      "stretch": row(f.C) / row(f.sma50),
+                      "stretch": row(f.C) / row(f.sma50), "vol": row(f.vol),
                       "hi63": row(f.hi63), "m6": row(f.m6), "m12": row(f.m12), "vt": row(f.vt),
                       "ud": row(f.ud), "r3s": row(f.r3s), "r6s": row(f.r6s)})[ok]
     if t.empty:
@@ -307,7 +342,7 @@ def select(t: pd.DataFrame, current: list[str], n: int, conf: dict, mode: str = 
     keep = []
     for s in current:
         if s not in t.index:
-            reasons["removed"][s] = "no longer liquid or no data"
+            reasons["removed"][s] = "not scored: an ETF or fund, no longer liquid, or no data"
         elif s in blocked:
             reasons["removed"][s] = "failed the quality, pledge or news check"
         elif bool(t.at[s, "exit_price"]):
