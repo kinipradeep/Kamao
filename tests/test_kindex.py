@@ -309,3 +309,28 @@ def test_missing_industries_are_others_not_an_error(fresh):
     assert r and all(m["industry"] in (None, "Private Sector Bank") for m in r.members)
     import json
     json.dumps(r.members, allow_nan=False)                 # Postgres JSON rejects NaN
+
+
+def test_etfs_and_liquid_funds_are_never_scored():
+    from research_private.kite.store import Instrument, Session, init_db
+    init_db()
+    rows = {"LIQUIDBEES": "NIPPON INDIA ETF LIQUID BEES", "LIQUIDCASE": "ZERODHA NIFTY 1D RATE LIQUID ETF",
+            "NIFTYBEES": "NIPPON INDIA ETF NIFTY BEES", "GOLDIAM": "GOLDIAM INTERNATIONAL", "ICICIBANK": "ICICI BANK",
+            "SILVERTUC": "SILVER TOUCH TECHNOLOGIES", "MON100": "MOTILAL OSWAL NASDAQ 100 ETF"}
+    with Session() as s:
+        for i, (sym, name) in enumerate(rows.items()):
+            s.merge(Instrument(instrument_token=990000 + i, exchange="NSE", tradingsymbol=sym, name=name,
+                               segment="NSE", instrument_type="EQ", updated_on=dt.date(2026, 12, 14)))
+        s.commit()
+    try:
+        assert kindex.equities_only(list(rows)) == ["GOLDIAM", "ICICIBANK", "SILVERTUC"]
+    finally:
+        with Session() as s:
+            s.query(Instrument).filter(Instrument.instrument_token.between(990000, 990010)).delete()
+            s.commit()
+    # and a near-flat series (a liquid fund) is not even scored, whatever it's called
+    C, V, sec, facts, _ = market()
+    C["FLAT"] = 1000 * np.exp(np.cumsum(np.full(len(C), 0.00025)))           # ~6.5% a year, almost no volatility
+    V["FLAT"] = 5e6
+    t, _ = kindex.score_day(kindex.Factors(C, V), len(C) - 1, sec, kindex.cfg({"min_value_cr": 0.5}))
+    assert "FLAT" not in t.index and len(t) > 60
