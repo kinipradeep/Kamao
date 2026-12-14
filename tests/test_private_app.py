@@ -1040,7 +1040,13 @@ def test_index_page_settings_and_rebuild(people, fake, monkeypatch):
     assert c["w_momentum"] == 0.5 and c["w_volume"] == 0 and c["max_weight"] == 0.15 and c["market_filter"]
     monkeypatch.setattr(kindex, "propose", lambda kind="monthly", **kw: (_ for _ in ()).throw(RuntimeError("No daily candles yet")))
     r = admin.post("/index/build", data={"token": tok}, follow_redirects=True)
-    assert "No daily candles yet" in r.text
+    assert "Rebuilding" in r.text                              # runs in the background
+    import time as _t
+    for _ in range(50):
+        if not server._INDEX_JOB["building"]:
+            break
+        _t.sleep(0.05)
+    assert "No daily candles yet" in admin.get("/index").text
     with Session() as s:
         s.add(IndexRebalance(made_at=kindex.dt.datetime.now(kindex.dt.timezone.utc), asof=kindex.dt.date(2026, 12, 11),
                              kind="manual", invested=0.7, changes={"added": {"AAA": "rank 1"}, "removed": {}},

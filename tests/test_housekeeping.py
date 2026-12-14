@@ -154,3 +154,15 @@ def test_old_model_files_and_15_minute_candles(tmp_path, monkeypatch):
         assert s.query(Candle).filter_by(instrument_token=9302).count() == 0
         s.query(Candle).filter_by(instrument_token=9301).delete()
         s.commit()
+
+
+def test_private_sqlite_uses_wal_and_waits_for_locks(tmp_path):
+    from sqlalchemy import create_engine, event, text
+    from research_private.kite import store
+    if not store._sqlite:
+        return
+    eng = create_engine(f"sqlite:///{tmp_path}/p.db", connect_args={"timeout": 30})
+    event.listen(eng, "connect", store._sqlite_pragmas)
+    with eng.connect() as c:
+        assert c.execute(text("PRAGMA journal_mode")).scalar() == "wal"
+        assert c.execute(text("PRAGMA busy_timeout")).scalar() == 30000

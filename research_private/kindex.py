@@ -1058,6 +1058,8 @@ def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> 
                 ex.blocks = blocks
                 s.commit()
                 continue
+            ex.blocks = [dict(b_) for b_ in blocks]
+            s.commit()                                  # don't hold the database while talking to the broker
             for b_ in due[:1]:                          # one block per stock per pass (spacing between orders)
                 want = min(b_["qty"], ex.qty - ex.done)
                 if want <= 0:

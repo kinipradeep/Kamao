@@ -10,10 +10,10 @@
 <div class="card" style="margin:8px 0"><b>Live</b> <span class="muted" id="ix-at"></span>
 <div class="row" id="ix-live"><span class="muted">Loading live prices…</span></div></div>
 <div class="row">
-<form method="post" action="/index/build"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Rebuild now</button></form>
+<form method="post" action="/index/build"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost" {{ 'disabled' if job.building }}>{{ 'Rebuilding…' if job.building else 'Rebuild now' }}</button></form>
 {% if cur %}<form method="post" action="/index/basket"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn">Preview Dhan basket</button></form>{% endif %}
 <form method="post" action="/index/backtest"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost" {{ 'disabled' if job.running }}>{{ 'Backtest running…' if job.running else 'Run backtest' }}</button></form>
-</div>{% if job.error %}<p class="err">{{ job.error }}</p>{% endif %}</div>
+</div>{% if job.built %}<p class="{{ 'err' if job.built.startswith('Couldn') else 'ok' }}">{{ job.built }}</p>{% endif %}{% if job.error %}<p class="err">{{ job.error }}</p>{% endif %}</div>
 
 <div class="card"><h3>Against NSE and BSE indices</h3>{% if ix.track %}
 <table><tr><th></th><th>1 week</th><th>1 month</th><th>Since start</th></tr>{% for r in ix.track %}<tr><td>{{ r.name }}</td>{% for k in ('week', 'month', 'since') %}<td class="{{ 'pos' if r[k] and r[k] > 0 else 'neg' if r[k] and r[k] < 0 else '' }}">{{ ('%+.2f%%'|format(r[k])) if r[k] is not none else '—' }}</td>{% endfor %}</tr>{% endfor %}</table>
