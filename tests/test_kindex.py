@@ -334,3 +334,47 @@ def test_etfs_and_liquid_funds_are_never_scored():
     V["FLAT"] = 5e6
     t, _ = kindex.score_day(kindex.Factors(C, V), len(C) - 1, sec, kindex.cfg({"min_value_cr": 0.5}))
     assert "FLAT" not in t.index and len(t) > 60
+
+
+def test_executor_reports_why_nothing_was_placed(fresh, monkeypatch, tmp_path):
+    from research_private import trading
+    from research_private.kite import settings as ks
+    from research_private.kite.store import DhanAccount, OrderAudit, Session
+    monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
+    aid = _dhan_account(monkeypatch)
+    kindex.update(capital=200000.0)
+    k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
+    kindex.confirm_basket(4242, pv["token"], dhan_client=k)
+    monkeypatch.setattr(trading, "orders_allowed", lambda broker="zerodha": False)    # switched off on the scheduler
+    kindex.execute_due(at(9, 46), {aid: k})
+    st = kindex.executor_status()
+    assert st["placed"] == 0 and "DHAN_ALLOW_ORDERS" in st["last_problem"]["problems"][0] and not k.placed
+    with Session() as s:
+        errs = s.query(OrderAudit).filter(OrderAudit.action == "error", OrderAudit.source.like("index:%")).count()
+        assert errs >= 1                                                           # visible in the order log too
+        s.query(DhanAccount).filter(DhanAccount.owner_id == 4242).delete()
+        s.commit()
+
+
+def test_dhan_ip_refusal_explains_the_whitelist():
+    from research_private import dhan
+
+    class R:
+        status_code = 400
+        content = b"x"
+        text = "x"
+
+        def json(self):
+            return {"errorCode": "DH-905", "errorMessage": "Invalid IP"}
+
+    class S:
+        headers = {}
+
+        def request(self, *a, **kw):
+            return R()
+    h = dhan.DhanHTTP("C1", "tok", session=S())
+    with pytest.raises(dhan.DhanError) as e:
+        h.call("POST", "/orders", {"x": 1}, order=True)
+    assert "curl -4 ifconfig.me" in str(e.value) and "DH-905" in str(e.value)
+    assert isinstance(dhan._session().get_adapter("https://api.dhan.co"), dhan._IPv4Adapter)

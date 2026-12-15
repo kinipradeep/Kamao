@@ -1054,6 +1054,7 @@ def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> 
     n = (now or dt.datetime.now(dt.timezone.utc)).astimezone(IST)
     clients = clients if clients is not None else {}
     out = {"placed": 0, "filled": 0, "closed": 0}
+    problems: list[str] = []
     with Session() as s:
         ids = list(s.scalars(sql(IndexExec.id).where(IndexExec.day == n.date(),
                                                      IndexExec.status.in_(("planned", "working")))))
@@ -1069,7 +1070,12 @@ def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> 
                 clients[ex.account_id] = k
             except Exception as e:
                 ex.note = f"Dhan not reachable: {e}"[:300]
+                problems.append(f"{ex.symbol}: {ex.note}")
+                audits.append((ex.owner_id, ex.account_id, "error", {"symbol": ex.symbol, "plan": ex.id},
+                               {"error": ex.note}, f"index:{ex.rebalance_id}", "dhan"))
                 s.commit()
+                for a_ in audits:
+                    trading._audit(*a_)
                 continue
             blocks = [dict(b_) for b_ in ex.blocks]
             closing = n.time() >= dt.time(15, 20)
@@ -1101,13 +1107,23 @@ def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> 
                     b_["status"] = "skipped"
                     continue
                 if not trading.orders_allowed("dhan") or not acct or not acct.trading_enabled:
-                    ex.status, ex.note = "stopped", "trading was switched off; remaining blocks not sent"
+                    why = ("DHAN_ALLOW_ORDERS isn't 1 on the scheduler" if not trading.orders_allowed("dhan")
+                           else "trading isn't enabled for this Dhan account")
+                    ex.status, ex.note = "stopped", f"{why}; remaining blocks not sent"
+                    problems.append(f"{ex.symbol}: {ex.note}")
+                    audits.append((ex.owner_id, ex.account_id, "error", {"symbol": ex.symbol, "plan": ex.id},
+                                   {"error": ex.note}, f"index:{ex.rebalance_id}", "dhan"))
                     break
                 try:
                     q = trading.live_quote(k, f"NSE:{ex.symbol}")
                     ltp = float(q.get("last_price") or 0)
+                    if ltp <= 0:
+                        raise ValueError("Zerodha returned no price")
                 except Exception as e:
-                    ex.note = f"no live price at {b_['at']}: {e}"[:300]
+                    ex.note = f"no live price at {b_['at']} (log in to Zerodha for prices): {e}"[:300]
+                    problems.append(f"{ex.symbol}: {ex.note}")
+                    audits.append((ex.owner_id, ex.account_id, "error", {"symbol": ex.symbol, "plan": ex.id},
+                                   {"error": ex.note}, f"index:{ex.rebalance_id}", "dhan"))
                     continue
                 limit = _tick(ltp * (1 + b_["offset"]))
                 if ex.side == "BUY" and ex.cap:
@@ -1126,6 +1142,7 @@ def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> 
                 except Exception as e:
                     b_["status"] = "error"
                     ex.note = f"{b_['at']} block rejected: {e}"[:300]
+                    problems.append(f"{ex.symbol}: {ex.note}")
                     audits.append((ex.owner_id, ex.account_id, "error", params, {"error": str(e)},
                                    f"index:{ex.rebalance_id}", "dhan"))
                 time.sleep(0.2)
@@ -1134,7 +1151,37 @@ def execute_due(now: dt.datetime | None = None, clients: dict | None = None) -> 
             s.commit()
         for a_ in audits:
             trading._audit(*a_)
+    _heartbeat({**out, "plans": len(ids), "problems": problems[:5], "at": n.isoformat()})
     return out
+
+
+def _hb_file():
+    from .kite import settings as ks
+    return ks.PRIVATE_DIR / "index_executor.json"
+
+
+def _heartbeat(d: dict) -> None:
+    """What the block executor did on its last pass (shown on the Index tab), keeping the last problem seen."""
+    import json
+    try:
+        old = executor_status()
+        if not d["problems"] and old.get("problems"):
+            d["last_problem"] = old.get("last_problem") or {"at": old.get("at"), "problems": old["problems"]}
+        elif d["problems"]:
+            d["last_problem"] = {"at": d["at"], "problems": d["problems"]}
+        else:
+            d["last_problem"] = old.get("last_problem")
+        _hb_file().write_text(json.dumps(d))
+    except OSError:
+        pass
+
+
+def executor_status() -> dict:
+    import json
+    try:
+        return json.loads(_hb_file().read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def live(prices: dict[str, float] | None = None, kite=None) -> dict:
@@ -1201,4 +1248,4 @@ def summary() -> dict:
              for r in navs[-260:]]
     return {"state": st, "current": cur, "history": rebs, "nav": navs, "book": book, "execs": execs,
             "by_sector": by("sector"), "by_bucket": by("bucket"), "track": track, "chart": chart,
-            "scores": st.get("scores") or {}}
+            "scores": st.get("scores") or {}, "executor": executor_status()}

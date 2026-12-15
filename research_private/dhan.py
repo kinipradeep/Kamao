@@ -41,6 +41,35 @@ ALLOW_ORDERS = os.getenv("DHAN_ALLOW_ORDERS", "0") == "1"
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 TIMEOUT = 15
 ORDER_GAP_S = 0.25                                       # <= 4 orders/second, well under Dhan's 10 and SEBI's 10
+IPV4_ONLY = os.getenv("DHAN_IPV4_ONLY", "1") == "1"
+IP_HELP = ("Dhan refused the order because it came from an IP address that isn't whitelisted for this account "
+           "(DH-905). On Dhan Web > DhanHQ Trading APIs, the static IP must be this server's public IPv4 "
+           "(on the server: curl -4 ifconfig.me). Kamao sends Dhan calls over IPv4 only.")
+
+
+class _IPv4Adapter(requests.adapters.HTTPAdapter):
+    """Dhan checks the caller's IP against the whitelisted static IP. A server with IPv6 would otherwise reach
+    api.dhan.co over IPv6 and be refused (DH-905), so Dhan calls are pinned to IPv4."""
+
+    _lock = threading.Lock()
+
+    def send(self, request, *a, **kw):
+        import socket
+        import urllib3.util.connection as uc
+        with self._lock:                               # Dhan calls are few and paced; serialising them is fine
+            orig = uc.allowed_gai_family
+            uc.allowed_gai_family = lambda: socket.AF_INET
+            try:
+                return super().send(request, *a, **kw)
+            finally:
+                uc.allowed_gai_family = orig
+
+
+def _session() -> requests.Session:
+    s = requests.Session()
+    if IPV4_ONLY:
+        s.mount("https://", _IPv4Adapter())
+    return s
 
 # Kite -> Dhan vocab
 PRODUCT = {"CNC": "CNC", "MIS": "INTRADAY", "NRML": "MARGIN"}
@@ -114,7 +143,7 @@ def security_id(symbol: str, exchange: str = "NSE") -> str:
 class DhanHTTP:
     def __init__(self, client_id: str, access_token: str, session=None):
         self.client_id = client_id
-        self.s = session or requests.Session()
+        self.s = session or _session()
         self.s.headers.update({"access-token": access_token, "client-id": client_id,
                                "Content-Type": "application/json", "Accept": "application/json"})
         self._last_order = 0.0
@@ -139,6 +168,8 @@ class DhanHTTP:
         if r.status_code >= 300:
             msg = data.get("errorMessage") or data.get("remarks") or r.text[:200] if isinstance(data, dict) else r.text[:200]
             code = data.get("errorCode", r.status_code) if isinstance(data, dict) else r.status_code
+            if code == "DH-905" and "ip" in str(msg).lower():
+                raise DhanError(f"Dhan {code}: {msg}. {IP_HELP}")
             raise DhanError(f"Dhan {code}: {msg}")
         return data
 
@@ -320,7 +351,7 @@ def account_for(owner_id: int):
 def login_url(account_id: int, session=None) -> str:
     """Step 1: consent id from Dhan (API key + secret), then Dhan's own login page for the person."""
     a = _account(account_id)
-    r = (session or requests).post(f"{AUTH}/app/generate-consent", params={"client_id": a.client_id},
+    r = (session or _session()).post(f"{AUTH}/app/generate-consent", params={"client_id": a.client_id},
                                    headers={"app_id": a.api_key, "app_secret": decrypt(a.api_secret_enc) or ""},
                                    timeout=TIMEOUT)
     data = r.json() if r.content else {}
@@ -334,7 +365,7 @@ def complete_login(account_id: int, token_id: str, session=None, now: dt.datetim
     """Step 3: swap Dhan's tokenId for an access token; store it encrypted."""
     from .kite.store import DhanSession, Session
     a = _account(account_id)
-    r = (session or requests).get(f"{AUTH}/app/consumeApp-consent", params={"tokenId": token_id},
+    r = (session or _session()).get(f"{AUTH}/app/consumeApp-consent", params={"tokenId": token_id},
                                   headers={"app_id": a.api_key, "app_secret": decrypt(a.api_secret_enc) or ""},
                                   timeout=TIMEOUT)
     data = r.json() if r.content else {}
