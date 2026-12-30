@@ -154,7 +154,7 @@ def test_proposal_paper_nav_and_weekly_only_on_exit(fresh):
                                     "Metals": "Iron & Steel", "Energy": "Oil Refining", "Capital Goods": "Heavy Electrical Equipment",
                                     "Chemicals": "Specialty Chemicals", "Power": "Power Generation"}[x]
                                    for x in sec])
-    kindex.update(settings={"min_value_cr": 0.5})
+    kindex.update(settings={"min_value_cr": 0.5, "fund_gate": False})
     r = kindex.propose("monthly", prices=(C, V), facts=facts, fund={}, sentiment={}, bench=bench)
     assert r and len(r.members) == 30 and abs(sum(m["weight"] for m in r.members) - 1) < 1e-3
     assert r.changes["added"] and r.sectors and r.asof == C.index[-1].date()
@@ -211,7 +211,8 @@ def _dhan_account(monkeypatch):
                            max_order_value=1e7, max_orders_per_day=100, max_position_pct=100.0)
         s.add(acct)
         s.add(IndexRebalance(made_at=dt.datetime.now(dt.timezone.utc), asof=dt.date(2026, 12, 11), kind="manual",
-                             members=[{"symbol": "AAA", "weight": 0.6}, {"symbol": "BBB", "weight": 0.4}],
+                             members=[{"symbol": "AAA", "weight": 0.6, "fund_status": "pass"},
+                                      {"symbol": "BBB", "weight": 0.4, "fund_status": "pass"}],
                              changes={}, sectors=[], invested=1.0))
         s.commit()
         aid = acct.id
@@ -227,7 +228,7 @@ def at(h, m, day=14):
 def test_basket_is_planned_in_blocks_and_worked_through_the_day(fresh, monkeypatch):
     from research_private.kite.store import DhanAccount, IndexExec, IndexHolding, Session
     aid = _dhan_account(monkeypatch)
-    kindex.update(capital=200000.0)
+    kindex.update(capital=200000.0, settings={"live_buys": True})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0}, fill=False)
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
     assert not pv["problems"] and pv["token"] and pv["day"] == dt.date(2026, 12, 14) and pv["times"][0] == "09:45"
@@ -264,6 +265,7 @@ def test_basket_is_planned_in_blocks_and_worked_through_the_day(fresh, monkeypat
 def test_basket_confirmed_after_the_close_runs_next_trading_day_and_can_be_refused(fresh, monkeypatch):
     from research_private.kite.store import DhanAccount, Session
     _dhan_account(monkeypatch)
+    kindex.update(settings={"live_buys": True})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(18, 0, day=11))         # Friday evening
     assert pv["day"] == dt.date(2026, 12, 14) and pv["times"] == kindex.DEFAULTS["block_times"]
@@ -304,7 +306,7 @@ def test_missing_industries_are_others_not_an_error(fresh):
     C, V, sec, facts, bench = market()
     facts = facts.assign(industry=[np.nan if i % 3 else "Private Sector Bank" for i in range(len(facts))])
     assert kindex.sector_of(float("nan")) == "Others" and kindex.sector_of(None) == "Others"
-    kindex.update(settings={"min_value_cr": 0.5})
+    kindex.update(settings={"min_value_cr": 0.5, "fund_gate": False})
     r = kindex.propose("manual", prices=(C, V), facts=facts, fund={}, sentiment={}, bench=bench)
     assert r and all(m["industry"] in (None, "Private Sector Bank") for m in r.members)
     import json
@@ -342,7 +344,7 @@ def test_executor_reports_why_nothing_was_placed(fresh, monkeypatch, tmp_path):
     from research_private.kite.store import DhanAccount, OrderAudit, Session
     monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
     aid = _dhan_account(monkeypatch)
-    kindex.update(capital=200000.0)
+    kindex.update(capital=200000.0, settings={"live_buys": True})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
     kindex.confirm_basket(4242, pv["token"], dhan_client=k)
@@ -378,3 +380,257 @@ def test_dhan_ip_refusal_explains_the_whitelist():
         h.call("POST", "/orders", {"x": 1}, order=True)
     assert "curl -4 ifconfig.me" in str(e.value) and "DH-905" in str(e.value)
     assert isinstance(dhan._session().get_adapter("https://api.dhan.co"), dhan._IPv4Adapter)
+
+
+# ------------------------------------------------------------------ fundamentals first + crash exits (30 Dec 2026)
+GOOD = {"roe": 20.0, "roce": 22.0, "debt_to_equity": 0.3, "cfo_to_profit": 1.0, "profit_years": 2, "loss_years": 0,
+        "pledged_pct": 0.0, "pe": 20.0}
+INDUSTRY = {"Financials": "Private Sector Bank", "IT": "IT Services & Consulting", "Healthcare": "Pharmaceuticals",
+            "Auto": "Automobiles", "FMCG": "Packaged Foods", "Metals": "Iron & Steel", "Energy": "Oil Refining",
+            "Capital Goods": "Heavy Electrical Equipment", "Chemicals": "Specialty Chemicals", "Power": "Power Generation"}
+
+
+def test_gate_treats_missing_data_as_no_and_weak_figures_as_fail():
+    sec = pd.Series({"BANK": "Financials"})
+    fund = {"OK": GOOD, "NOPLEDGE": {k: v for k, v in GOOD.items() if k != "pledged_pct"}, "DEBT": {**GOOD, "debt_to_equity": 1.6},
+            "LOSS": {**GOOD, "loss_years": 1}, "NAN": {**GOOD, "roe": float("nan")},
+            "BANK": {"roe": 15.0, "profit_years": 2, "loss_years": 0, "pledged_pct": 0.0}}
+    g = kindex.fundamental_gate([*fund, "NONE"], fund, sec, kindex.cfg())
+    assert g["OK"][0] == "pass" and g["BANK"][0] == "pass"
+    assert g["NOPLEDGE"][0] == "no data" and "pledge" in g["NOPLEDGE"][1]
+    assert g["NONE"][0] == g["NAN"][0] == "no data" and g["DEBT"][0] == g["LOSS"][0] == "fail"
+
+
+def test_old_saved_score_weights_do_not_survive_the_new_rules():
+    old = kindex.cfg({"w_momentum": 0.6, "max_weight": 0.05})
+    assert old["w_momentum"] == 0.20 and old["max_weight"] == 0.05 and not old["live_buys"]
+    assert kindex.cfg({"w_momentum": 0.3, "rules": kindex.RULES})["w_momentum"] == 0.3
+
+
+def test_caps_are_never_stretched_when_few_stocks_pass():
+    t = pd.DataFrame({"score": [90, 80, 70.0], "sector": ["IT", "Auto", "FMCG"], "bucket": ["large", "mid", "micro"]},
+                     index=["A", "B", "M"])
+    w = kindex.weights(t, ["A", "B", "M"], kindex.cfg())
+    assert w["A"] == pytest.approx(0.06) and w["M"] == pytest.approx(0.02) and w.sum() == pytest.approx(0.14)
+    assert kindex.weights(t, ["A", "B"], kindex.cfg(), 0.05).sum() == pytest.approx(0.05)
+
+
+def _crashing(days):
+    """A stock up strongly over the year that then falls by `days` (daily returns), beside a normal market."""
+    C, V, sec, facts, bench = market()
+    r = np.full(len(C), 0.006)
+    r[-len(days):] = np.log(1 + np.array(days))
+    C["HOT"], V["HOT"] = 100 * np.exp(np.cumsum(r)), 5e6
+    L = C * 0.99
+    L["HOT"] = C["HOT"]
+    return C, V, sec, facts, bench, L
+
+
+def test_crash_exits_fire_even_when_the_score_still_ranks_the_stock_first():
+    conf = kindex.cfg({"min_value_cr": 0.5, "w_momentum": 1, "w_quality": 0, "w_value": 0, "w_volume": 0, "w_sector": 0,
+                       "rules": kindex.RULES})
+    C, V, sec, facts, _, L = _crashing([-0.10] * 3)
+    t, _ = kindex.score_day(kindex.Factors(C, V), len(C) - 1, sec, conf)
+    assert t.at["HOT", "rank"] <= 5 and not t.at["HOT", "exit_price"]              # the old rules kept it
+    out, _ = kindex.crash_exits(C, len(C) - 1, ["HOT"], {}, conf, kindex.circuit_closes(C, L))
+    assert "lower circuit" in out["HOT"]
+    out, _ = kindex.crash_exits(C, len(C) - 1, ["HOT"], {}, conf)
+    assert "3-month high" in out["HOT"]
+    assert "against cost" in kindex.crash_exits(C, len(C) - 1, ["HOT"], {"HOT": C["HOT"].iat[-1] * 1.2}, conf)[0]["HOT"]
+    C2, *_ , L2 = _crashing([-0.5])                                                # 1:1 bonus, unadjusted candles
+    out, check = kindex.crash_exits(C2, len(C2) - 1, ["HOT"], {}, conf, kindex.circuit_closes(C2, L2))
+    assert not out and "split" in check["HOT"]
+
+
+def test_daily_check_removes_a_crash_and_bans_it_and_only_passing_stocks_enter(fresh):
+    C, V, sec, facts, bench, L = _crashing([-0.10] * 3)
+    facts = facts.reindex([*facts.index, "HOT"]).assign(industry=[*(INDUSTRY[x] for x in sec), "Automobiles"])
+    fund = {s: GOOD for s in C.columns if s == "HOT" or int(s[1:]) % 2 == 0}
+    kindex.update(settings={"min_value_cr": 0.5})
+    now = dt.datetime(2026, 12, 8, 11, tzinfo=dt.timezone.utc)
+    kw = dict(facts=facts, fund=fund, sentiment={}, bench=bench)
+    a = kindex.propose("monthly", now=now, prices=(C.iloc[:-3], V.iloc[:-3]), lows=L.iloc[:-3], **kw)
+    names = {m["symbol"] for m in a.members}
+    assert names and names <= set(fund) and all(m["fund_status"] == "pass" for m in a.members)
+    assert max(m["weight"] for m in a.members) <= 0.06 + 1e-6
+    from research_private.kite.store import IndexRebalance, Session
+    with Session() as s:                                                           # hold HOT, bought before the fall
+        row = s.get(IndexRebalance, a.id)
+        row.members = [*row.members, {**row.members[0], "symbol": "HOT", "weight": 0.04, "entry": float(C["HOT"].iat[-4])}]
+        s.commit()
+    b = kindex.propose("daily", now=now + dt.timedelta(days=3), prices=(C, V), lows=L, **kw)
+    assert b.changes["removed"]["HOT"].startswith(kindex.CRASH) and "HOT" not in {m["symbol"] for m in b.members}
+    assert "HOT" in kindex.recent_crashes(now + dt.timedelta(days=30), 60)
+    assert "HOT" not in kindex.recent_crashes(now + dt.timedelta(days=90), 60)
+    c = kindex.propose("monthly", now=now + dt.timedelta(days=4), prices=(C, V), lows=L, **kw)
+    assert "HOT" not in {m["symbol"] for m in c.members}
+
+
+def test_member_without_data_is_kept_and_flagged_but_never_grows(fresh):
+    C, V, sec, facts, bench = market()
+    facts = facts.assign(industry=[INDUSTRY[x] for x in sec])
+    kindex.update(settings={"min_value_cr": 0.5, "fund_gate": False})
+    kw = dict(prices=(C, V), facts=facts, sentiment={}, bench=bench, lows=C * 0.99)
+    a = kindex.propose("monthly", fund={s: GOOD for s in C.columns}, **kw)
+    calm = [m for m in a.members if m["rank"] <= 20][:3]
+    kindex.update(settings={"fund_gate": True})
+    lacking = {m["symbol"] for m in calm}
+    b = kindex.propose("manual", fund={s: GOOD for s in C.columns if s not in lacking},
+                       current_weights={m["symbol"]: 0.02 for m in a.members}, **kw)
+    kept = [m for m in b.members if m["symbol"] in lacking]
+    assert len(kept) == 3 and all(m["fund_status"] == "no data" and m["weight"] <= 0.02 for m in kept)
+
+
+def test_nothing_enters_without_fundamentals(fresh):
+    C, V, sec, facts, bench = market()
+    kindex.update(settings={"min_value_cr": 0.5})
+    r = kindex.propose("manual", prices=(C, V), facts=facts, fund={}, sentiment={}, bench=bench)
+    assert r.members == [] and r.invested == 0
+    assert kindex.summary()["scores"]["gate"]["passed"] == 0
+
+
+def test_paper_cannot_sell_a_stock_locked_at_its_lower_circuit(fresh):
+    from research_private.kite.store import IndexRebalance, Session
+    kindex.update(paper={"units": {"X": 1.0}, "cash": 0.0, "last": {"X": 100.0}})
+    with Session() as s:
+        s.add(IndexRebalance(made_at=dt.datetime(2026, 12, 14, 11, tzinfo=dt.timezone.utc), asof=dt.date(2026, 12, 14), kind="daily",
+                             members=[{"symbol": "Y", "weight": 1.0}], changes={}, sectors=[], invested=1.0))
+        s.commit()
+    kw = dict(bench_closes={"NIFTY 50": 1.0})
+    one = kindex.update_nav(dt.date(2026, 12, 15), {"X": 90.0, "Y": 10.0}, locked={"X"}, **kw)
+    p = kindex.state()["paper"]
+    assert one["nav"] == pytest.approx(90.0) and p["units"]["X"] == pytest.approx(1.0) and p["stuck"] == ["X"]
+    assert p["cash"] >= -1e-9 and p["units"].get("Y", 0) == pytest.approx(0.0)
+    two = kindex.update_nav(dt.date(2026, 12, 16), {"X": 80.0, "Y": 10.0}, locked=set(), **kw)
+    p = kindex.state()["paper"]
+    assert 79 < two["nav"] < 80 and "X" not in p["units"] and p["stuck"] == []     # the further fall is booked
+
+
+class LockedDhan(FakeDhan):
+    """X is at its lower circuit; Dhan refuses any price outside the band."""
+    refuse = 0
+
+    def quote(self, keys):
+        q = super().quote(keys)
+        if "NSE:XXX" in q:
+            q["NSE:XXX"].update(lower_circuit_limit=60.0, upper_circuit_limit=73.3)
+        return q
+
+    def place_order(self, **kw):
+        if kw["tradingsymbol"] == "XXX" and not 60.0 <= kw["price"] <= 73.3:
+            raise RuntimeError("Dhan DH-906: price outside circuit")
+        if self.refuse:
+            self.refuse -= 1
+            raise RuntimeError("Dhan DH-904: too many requests")
+        return super().place_order(**kw)
+
+
+def _hold(**book):
+    from research_private.kite.store import IndexHolding, Session
+    with Session() as s:
+        for sym, (qty, avg) in book.items():
+            s.add(IndexHolding(symbol=sym, qty=qty, avg_price=avg))
+        s.commit()
+
+
+def _drop_account():
+    from research_private.kite.store import DhanAccount, Session
+    with Session() as s:
+        s.query(DhanAccount).filter(DhanAccount.owner_id == 4242).delete()
+        s.commit()
+
+
+def test_locked_stock_is_sold_at_the_circuit_price_and_buys_stay_off(fresh, monkeypatch, tmp_path):
+    from research_private.kite import settings as ks
+    monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
+    aid = _dhan_account(monkeypatch)
+    _hold(XXX=(100, 100.0))
+    k = LockedDhan({"AAA": 500.0, "BBB": 200.0, "XXX": 60.0}, held={"XXX": 100}, fill=False)
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
+    assert pv["token"] and [o["symbol"] for o in pv["orders"]] == ["XXX"]          # the sell isn't held up by the buys
+    assert {o["symbol"] for o in pv["skipped"]} == {"AAA", "BBB"} and "off" in pv["skipped"][0]["problems"][0]
+    o = pv["orders"][0]
+    assert o["locked"] and o["price"] == 60.0 and [b["at"] for b in o["blocks"]] == ["09:16"]
+    kindex.confirm_basket(4242, pv["token"], dhan_client=k)
+    k.refuse = 1
+    assert kindex.execute_due(at(9, 16), {aid: k})["placed"] == 0                  # refused once ...
+    assert kindex.execute_due(at(9, 17), {aid: k})["placed"] == 1                  # ... and tried again
+    assert k.placed[0]["price"] == 60.0 and k.placed[0]["quantity"] == 100
+    kindex.execute_due(at(13, 1), {aid: k})
+    assert not k.cancelled and len(k.placed) == 1                                  # keeps its place in the queue
+    _drop_account()
+
+
+def test_a_timeout_is_never_repeated(fresh, monkeypatch, tmp_path):
+    from research_private.kite import settings as ks
+    monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
+    aid = _dhan_account(monkeypatch)
+    _hold(XXX=(100, 100.0))
+    k = LockedDhan({"AAA": 500.0, "BBB": 200.0, "XXX": 60.0}, held={"XXX": 100})
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
+    kindex.confirm_basket(4242, pv["token"], dhan_client=k)
+    calls = []
+    monkeypatch.setattr(k, "place_order", lambda **kw: calls.append(kw) or (_ for _ in ()).throw(TimeoutError("timed out")))
+    for m in (16, 17, 18):
+        kindex.execute_due(at(9, m), {aid: k})
+    assert len(calls) == 1
+    _drop_account()
+
+
+def test_switching_buys_off_stops_a_confirmed_plan(fresh, monkeypatch, tmp_path):
+    from research_private.kite import settings as ks
+    from research_private.kite.store import IndexExec, Session
+    monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
+    aid = _dhan_account(monkeypatch)
+    kindex.update(settings={"live_buys": True})
+    k = FakeDhan({"AAA": 500.0, "BBB": 200.0}, fill=False)
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
+    kindex.confirm_basket(4242, pv["token"], dhan_client=k)
+    kindex.execute_due(at(9, 46), {aid: k})
+    kindex.update(settings={"live_buys": False})
+    kindex.execute_due(at(11, 16), {aid: k})
+    assert len(k.placed) == 2 and set(k.cancelled) == {"OID1", "OID2"}
+    with Session() as s:
+        assert {e.status for e in s.query(IndexExec)} == {"stopped"}
+    _drop_account()
+
+
+def test_fallen_stock_is_not_topped_up(fresh, monkeypatch):
+    _dhan_account(monkeypatch)
+    _hold(AAA=(240, 500.0))
+    kindex.update(capital=200000.0, settings={"live_buys": True})
+    k = FakeDhan({"AAA": 300.0, "BBB": 200.0}, held={"AAA": 240})
+    pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
+    assert {o["symbol"] for o in pv["orders"] + pv["skipped"]} == {"BBB"}
+    _drop_account()
+
+
+def test_screener_csv_import_feeds_the_gate(fresh):
+    from research_private import browser_capture as bc
+    from research_private.kite.store import BrowserCapture, Session
+    day = dt.date(2026, 12, 30)
+    text = ("Name,NSE Code,Return on equity,Return on capital employed,Debt to equity,Pledged percentage,Price to Earning,"
+            "Cash from operations last year,Profit after tax last year,Profit after tax preceding year\n"
+            'Good Co,CSVGOOD,21.5,25,0.1,0,18,"1,200","1,000",900\nLoss Co,CSVLOSS,14,15,0.2,0,30,50,40,-10\nNo code,,1,1,1,1,1,1,1,1\n')
+    out = bc.import_screener_csv(text, day)
+    try:
+        assert out == {"rows": 2, "missing": []} and bc.import_screener_csv(text, day)["rows"] == 2      # idempotent
+        f = kindex.load_fundamentals(["CSVGOOD", "CSVLOSS"], day)
+        g = kindex.fundamental_gate(list(f), f, pd.Series(dtype=str), kindex.cfg())
+        assert g["CSVGOOD"][0] == "pass" and g["CSVLOSS"][0] == "fail" and f["CSVGOOD"]["cfo_to_profit"] == 1.2
+        assert kindex.load_fundamentals(["CSVGOOD"], day + dt.timedelta(days=200)) == {}                 # stale
+        with pytest.raises(ValueError):
+            bc.import_screener_csv("a,b\n1,2\n")
+    finally:
+        with Session() as s:
+            s.query(BrowserCapture).filter(BrowserCapture.source == "screener-csv").delete()
+            s.commit()
+
+
+def test_backtest_crash_exits_cut_the_loss():
+    C, V, sec, facts, bench, L = _crashing([-0.10, -0.10, -0.10, -0.02, -0.02, -0.02, -0.02, -0.02])
+    conf = kindex.cfg({"min_value_cr": 0.5, "w_momentum": 1, "w_quality": 0, "w_value": 0, "w_volume": 0, "w_sector": 0,
+                       "rules": kindex.RULES, "avoid_sectors": 0, "stretch": 1e9, "entry_stretch": 1e9})
+    a = kindex.backtest(C, V, bench, sec, facts, conf, 20, "full", lows=L)
+    b = kindex.backtest(C, V, bench, sec, facts, conf, 20, "no_crash_exits", lows=L)
+    assert a["crash_exits"] > 0 and b["crash_exits"] == 0
