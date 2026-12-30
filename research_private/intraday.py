@@ -43,7 +43,7 @@ class MarketClosed(RuntimeError):
 
 
 # ------------------------------------------------------------------ live data
-QUOTE_COLS = ["symbol", "ltp", "open", "high", "low", "prev_close", "volume", "vwap", "upper_circuit", "ts"]
+QUOTE_COLS = ["symbol", "ltp", "open", "high", "low", "prev_close", "volume", "vwap", "upper_circuit", "lower_circuit", "ts"]
 
 
 from .scanner import PLAN_HINT, NoQuotes  # noqa: E402  (one error type for "Zerodha gave no prices")
@@ -64,7 +64,8 @@ def live_quotes(kite, symbols: list[str]) -> pd.DataFrame:
             rows.append({"symbol": key.split(":", 1)[1], "ltp": q.get("last_price"), "open": o.get("open"),
                          "high": o.get("high"), "low": o.get("low"), "prev_close": o.get("close"),
                          "volume": q.get("volume") or 0, "vwap": q.get("average_price"),
-                         "upper_circuit": q.get("upper_circuit_limit"), "ts": q.get("timestamp")})
+                         "upper_circuit": q.get("upper_circuit_limit"),
+                         "lower_circuit": q.get("lower_circuit_limit"), "ts": q.get("timestamp")})
     df = pd.DataFrame(rows, columns=QUOTE_COLS)
     df = df.dropna(subset=["ltp", "open", "high", "low", "prev_close"])
     if df.empty and symbols:
@@ -445,6 +446,9 @@ def _build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now:
                                       top_n=shorts.get("short_top_n", SHORT_TOP_N),
                                       chartink=shorts.get("chartink"), slot=slot, at=at) if shorts.get("weak") else []
     equity, risk_pct, max_value, held = sizing
+    from . import safety
+    rows = {q["symbol"]: q for q in quotes.to_dict("records")}
+    today = now.astimezone(IST).date()
     out = []
     for x in feats:
         hits = _hits(x, setups)
@@ -452,6 +456,11 @@ def _build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now:
             hits.append((setup_key(scan), f"Chartink alert: {scan}"))
         hits = _slotted(hits, slot)
         if not hits:
+            continue
+        px = daily[x["symbol"]]
+        why = safety.problems(px[pd.to_datetime(px.date).dt.date < today], rows[x["symbol"]])
+        if why:
+            log.info("%s left out: %s", x["symbol"], why[0])
             continue
         keys = [k for k, _ in hits]
         val, flags = score(x, keys, float(rs[x["symbol"]]), sents.get(x["symbol"]), events.get(x["symbol"], []),

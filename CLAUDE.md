@@ -85,6 +85,11 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   decides only after beating the model in use, the prior and the logistic model on >= 50 unseen live ideas, is
   demoted if it does worse than the prior live, and may change P(win) only, never limits, stops or switches. Delivery SELLs of shares not held are refused. Live needs P(win) >= break-even + 5 points and EV >= +0.10 R; paper may explore
   at EV >= 0. Training features must be point-in-time (no later results, no Chartink hits after the decision time).
+- Safety check (`safety.py`, owner decision 30 Dec 2026): every long that a list, trade idea, Chartink alert or the
+  Autopilot suggests must pass it, whatever its score: no recent lower-circuit close, crash, locked upper-circuit run,
+  over-stretched price, thin trading or narrow circuit band. The lab applies the same columns; daily and momentum lab
+  passes from older rules don't unlock real money. The long-term list needs fundamentals that pass every minimum.
+  Outcomes and backtests never assume a sell while a stock is locked, and a gap fills at the open, not at the stop.
 - Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
   model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).

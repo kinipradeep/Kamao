@@ -60,21 +60,23 @@ def build_universe(kite, size: int = UNIVERSE_SIZE) -> list[str]:
     if not syms:
         raise NoQuotes("Couldn't load Zerodha's NSE instrument list, so there are no stocks to scan. "
                        "Check that you're logged in to Zerodha today.")
+    from . import safety
     rows, errors = [], []
     for i in range(0, len(syms), 500):
         keys = [f"NSE:{x}" for x in syms[i:i + 500]]
         try:
             for key, q in kite.quote(keys).items():
                 ltp, vol = q.get("last_price") or 0, q.get("volume") or 0
-                rows.append((key.split(":", 1)[1], ltp, ltp * vol / 1e7))
+                rows.append((key.split(":", 1)[1], ltp, ltp * vol / 1e7, bool(safety.quote_problems(q))))
         except Exception as e:                                            # one bad chunk shouldn't stop the scan
             log.warning("quote chunk %d failed: %s", i, e)
             errors.append(f"{type(e).__name__}: {e}")
     if not rows:
         raise NoQuotes(f"Zerodha returned no prices for {len(syms)} NSE stocks"
                        f" ({(errors[0] if errors else 'empty answer')[:200]}). {PLAN_HINT}")
-    df = pd.DataFrame(rows, columns=["symbol", "ltp", "value_cr"])
+    df = pd.DataFrame(rows, columns=["symbol", "ltp", "value_cr", "unsafe"])
     df = df[(df.ltp >= MIN_PRICE) & (df.value_cr >= MIN_VALUE_CR)].sort_values("value_cr", ascending=False)
+    df = df[~df.unsafe.astype(bool)]              # locked at a circuit, or in a narrow band: can't be exited reliably
     out = df.symbol.head(size).tolist()
     if out:                                       # never overwrite a good universe with an empty one
         UNIVERSE_FILE.write_text(json.dumps({"date": str(dt.date.today()), "symbols": out}))
@@ -196,8 +198,9 @@ SETUPS = [
           lambda x: x["close"] >= 0.95 * x["hi52"] and x["rs_3m"] > 0 and x["close"] > x["sma50"],
           "within 5% of its 52-week high and ahead of NIFTY by {rs_3m:.0%} over 3 months"),
     Setup("oversold_in_uptrend", "Short-term oversold in an uptrend", "short",
-          lambda x: x["close"] > x["sma200"] and x["rsi2"] < 10,
-          "2-day RSI {rsi2:.0f} (sharp dip) while above the 200-day average"),
+          lambda x: x["close"] > x["sma200"] and x["rsi2"] < 10 and x["sma50"] > x["sma200"]
+          and x["ret_1m"] > -0.10 and x["close"] >= 0.88 * x["prior_high20"],
+          "2-day RSI {rsi2:.0f} (small dip, under 12% from its 20-day high) with the 50-day above the 200-day"),
     Setup("squeeze", "Volatility squeeze (NR7) in an uptrend", "short",
           lambda x: (x["nr7"] or x["inside_bar"]) and x["close"] > x["sma50"] > x["sma200"],
           "narrowest range of 7 days in an uptrend: often precedes a move"),

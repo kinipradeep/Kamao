@@ -11,6 +11,10 @@ Pipeline (python -m research_private.kite recommend, or "Run now" on the Recomme
                  long  = fundamentals 35% + trend 30% + relative strength 20% + forecast 15%
                  minus penalties (results within 5 days, governance filings, negative news, very
                  volatile), times what the learning loop has learned about each setup
+     A stock that fails the safety check (safety.py: recent circuit locks, crashes, thin trading, over-stretched)
+     is left out before scoring, whatever list or scan it came from. The long list takes only stocks whose
+     fundamentals are complete and pass every minimum (kindex.fundamental_gate); the short list drops stocks with a
+     known severe weakness. A setup whose own backtest failed costs 15 points and is labelled.
   4. plan        short: stop under the 10-day swing low or 1.5 ATR (max 8% risk), target 2R
                  long:  stop under the 150-day average or 3 ATR (max 20% risk), target 3R or the
                         52-week high, whichever is further
@@ -285,8 +289,47 @@ NEUTRAL_IF_MISSING = ("sma200_slope", "rs_3m", "rs_6m", "ret_1m", "ret_3m", "ret
 
 
 # ------------------------------------------------------------------ run
+LAB_OF = {"breakout_volume": "swing_breakout", "oversold_in_uptrend": "swing_pullback"}
+
+
+def failed_setups() -> set[str]:
+    """Setups whose latest backtest lost money out of sample."""
+    try:
+        from . import lab
+        got = lab.latest()
+        return {k for k, name in LAB_OF.items() if name in got and not got[name].passed}
+    except Exception as e:
+        log.info("lab results unavailable: %s", e)
+        return set()
+
+
+def fundamentals_gate(symbols: list[str], today: dt.date) -> dict[str, tuple[str, str]]:
+    """{symbol: ("pass" | "fail" | "no data" | "severe", why)} with the index's minimums."""
+    from . import kindex
+    conf = kindex.cfg()
+    fund = kindex.load_fundamentals(symbols, today)
+    facts = kindex.company_facts(symbols)
+    sectors = facts.industry.map(kindex.sector_of) if "industry" in facts else pd.Series(dtype=str)
+    out = kindex.fundamental_gate(symbols, fund, sectors, conf)
+    for sym in symbols:
+        f, bad = fund.get(sym) or {}, []
+        lender = sectors.get(sym) == "Financials"
+        num = lambda k: f[k] if kindex._have(f.get(k)) else None
+        if num("roe") is not None and f["roe"] < 0 or (f.get("loss_years") or 0) >= 2:
+            bad.append("loss-making")
+        if not lender and num("debt_to_equity") is not None and (f["debt_to_equity"] > 2 or f["debt_to_equity"] < 0):
+            bad.append(f"debt/equity {f['debt_to_equity']:.1f}")
+        if num("pledged_pct") is not None and f["pledged_pct"] > conf["max_pledge"]:
+            bad.append(f"promoter pledge {f['pledged_pct']:.0f}%")
+        if bad:
+            out[sym] = ("severe", ", ".join(bad))
+    return out
+
+
 def build(table: pd.DataFrame, fc: pd.DataFrame | None, sents: dict, events: dict, gov: dict,
-          weights: dict, equity: float, risk_pct: float, max_value: float, held: set[str], top_n: int = TOP_N) -> dict:
+          weights: dict, equity: float, risk_pct: float, max_value: float, held: set[str], top_n: int = TOP_N,
+          gate: dict[str, tuple[str, str]] | None = None, failed: set[str] | None = None) -> dict:
+    """gate: fundamentals result per stock (None: not checked). failed: setups that lost money in their backtest."""
     from .trading import size_position
     fcm = {r["symbol"]: r for r in fc.to_dict("records")} if fc is not None and not fc.empty else {}
     lists = {"short": [], "long": []}
@@ -305,6 +348,15 @@ def build(table: pd.DataFrame, fc: pd.DataFrame | None, sents: dict, events: dic
                 continue
             val, reasons, flags = score(row, horizon, fcm.get(row["symbol"]), sents.get(row["symbol"]),
                                         events.get(row["symbol"], []), gov.get(row["symbol"], []), weights)
+            status, why = (gate or {}).get(row["symbol"], ("no data", "missing: everything")) if gate is not None else ("pass", "")
+            if status == "severe" or (horizon == "long" and status != "pass"):
+                continue
+            if status != "pass":
+                flags.append(f"fundamentals {status}: {why}")
+            bad = [k for k in keys if k in (failed or ())]
+            if bad:
+                val = round(val - 15, 1)
+                flags.append("lost money in its backtest: " + ", ".join(scanner.SETUP_BY_KEY[k].label for k in bad))
             if not math.isfinite(val) or val < MIN_SCORE:
                 continue
             pl = plan(row, horizon)
@@ -362,24 +414,31 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
     except Exception as e:
         log.warning("screens skipped: %s", e)
     table = scanner.scan(prices, bench, fund, lists)
+    from . import safety
+    blocked = {} if table.empty else {sym: why for sym in table.symbol if (why := safety.problems(prices.get(sym)))}
+    if blocked:
+        log.info("left out as unsafe: %s", "; ".join(f"{k} ({v[0]})" for k, v in sorted(blocked.items())))
+        table = table[~table.symbol.isin(blocked)]
     if table.empty:
         save(today, {"short": [], "long": []})
-        return {"as_of": str(today), "scanned": len(prices), "candidates": 0, "short": [], "long": []}
+        return {"as_of": str(today), "scanned": len(prices), "candidates": 0, "short": [], "long": [], "blocked": blocked}
     fc = forecasts(prices, bench, table.symbol.tolist()) if use_forecast else None
     from .daily import _admin_sizing
     try:
         equity, risk_pct, max_value, held = _admin_sizing()
     except Exception:
         equity, risk_pct, max_value, held = 0.0, 1.0, 1e9, set()
+    gate = fundamentals_gate(table.symbol.tolist(), today)
     out = build(table, fc, sentiment_map(), upcoming_events(), governance_flags(), bot.arm_weights(),
-                equity, risk_pct, max_value, held, top_n)
+                equity, risk_pct, max_value, held, top_n, gate, failed_setups())
     if use_llm:
         ai_review(out, today)
     if fc is not None and not fc.empty:
         from .predict import tracker
         tracker.log(fc, "quant", today, (5, 20))
     save(today, out)
-    return {"as_of": str(today), "scanned": len(prices), "candidates": len(table),
+    return {"as_of": str(today), "scanned": len(prices), "candidates": len(table), "blocked": blocked,
+            "fund_pass": sum(g[0] == "pass" for g in gate.values()),
             "short": [r["symbol"] for r in out["short"]], "long": [r["symbol"] for r in out["long"]]}
 
 

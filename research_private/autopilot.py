@@ -58,7 +58,7 @@ import math
 from dataclasses import dataclass
 import pandas as pd
 from sqlalchemy import func, select
-from . import costs, lab
+from . import costs, lab, safety
 from .kite.store import AutoPosition, AutoState, KiteAccount, PrivateUser, Recommendation, Session, init_db
 
 log = logging.getLogger("autopilot")
@@ -336,6 +336,8 @@ def momentum_candidates(frames: dict[str, pd.DataFrame], top: int = 10) -> list[
         if len(d) < 220:
             continue
         x = d.iloc[-1]
+        if safety.problems(d):                         # crashed, circuit-locked, thin or over-stretched
+            continue
         if pd.notna(x.ret_6m_skip1) and x.close > x.sma200 and (x.value_cr or 0) >= 2:
             rows.append((x.ret_6m_skip1, sym))
     return [s for _, s in sorted(rows, reverse=True)[:top]]
@@ -588,6 +590,8 @@ def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | Non
         stop = max(c.stop, entry * 1.005)
     else:
         if c.style != "momentum" and ltp > c.entry * 1.01:  # ran away from the planned entry: don't chase
+            return None
+        if ltp <= c.stop or ltp < c.entry * 0.97:           # already broke down since it was picked: the idea is dead
             return None
         entry = ltp
         stop = min(c.stop, entry * 0.995)
