@@ -58,7 +58,7 @@ base_system() {
   timedatectl set-timezone Asia/Kolkata || true
   dpkg-reconfigure -f noninteractive unattended-upgrades || true
   systemctl enable --now fail2ban
-  if ! swapon --show | grep -q .; then
+  if [ -z "$(swapon --show)" ]; then
     log "Adding 2 GB swap"
     fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
     grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
