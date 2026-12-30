@@ -101,6 +101,7 @@ def test_full_run_saves_lists_ai_views_and_learning_ideas(reviewer, monkeypatch)
     init_db()
     prices, bench = universe()
     monkeypatch.setattr(recommend, "fundamentals_map", lambda syms: {"LEADER": 85.0})
+    monkeypatch.setattr(recommend, "fundamentals_gate", lambda syms, today: {"LEADER": ("pass", "")})   # long list: needed
     monkeypatch.setattr("research_private.daily._admin_sizing", lambda: (500000.0, 1.0, 200000.0, {"LEADER"}))
     monkeypatch.setattr("research_private.daily.headlines_for", lambda syms: {s: [f"[news] {s} order win"] for s in syms})
     day = dt.date(2026, 12, 2)

@@ -40,7 +40,7 @@ import math
 from typing import Callable
 import numpy as np
 import pandas as pd
-from . import costs, trail as trailing
+from . import costs, safety, trail as trailing
 
 log = logging.getLogger("lab")
 POSITION_VALUE = 10_000.0
@@ -89,6 +89,7 @@ def frame(px: pd.DataFrame, bench: pd.DataFrame | None = None) -> pd.DataFrame:
         d["rs_6m"] = d.ret_6m - (bs / bs.shift(126) - 1).values
     else:
         d["rs_3m"], d["rs_6m"] = d.ret_3m, d.ret_6m
+    d["unsafe"] = safety.unsafe(d)
     return d
 
 
@@ -114,13 +115,22 @@ def simulate(d: pd.DataFrame, signal: pd.Series, *, entry: str, stop_fn: Callabl
         init_stop, best = stop, e_px
         target = e_px + target_r * risk if target_r and not trail else None   # trailing: no cap, let it run
         first = e_i if entry == "next_open" else e_i + 1          # bars the trade can exit on
-        out_px, reason, j = None, "time", None
-        for j in range(first, min(first + hold, n)):
+        out_px, reason, j, stuck = None, "time", None, False
+        for j in range(first, n):
+            if j >= first + hold and not stuck:
+                j -= 1
+                break
             if trail and j > first:                              # only what was known at yesterday's close
                 best = max(best, float(d.high.iat[j - 1]))
                 stop = trailing.level("BUY", e_px, init_stop, best, stop, "CNC", low10=float(d.low10.iat[j - 1]),
                                       atr=float(d.atr.iat[j - 1]) if pd.notna(d.atr.iat[j - 1]) else None)
             lo, hi = float(d.low.iat[j]), float(d.high.iat[j])
+            if j and safety.locked_down(lo, hi, float(d.close.iat[j]), float(d.close.iat[j - 1])):
+                stuck = True                                     # lower circuit all day: no sell order would fill
+                continue
+            if stuck:                                            # first day it trades again: out at the open
+                out_px, reason = float(d.open.iat[j]), "stop"
+                break
             if next_open_exit:                                   # BTST: sell at the next open unless gapped below stop
                 o = float(d.open.iat[j])
                 out_px, reason = (o, "stop") if o <= stop else (o, "time")
@@ -135,7 +145,7 @@ def simulate(d: pd.DataFrame, signal: pd.Series, *, entry: str, stop_fn: Callabl
                 out_px, reason = float(d.close.iat[j]), "signal"
                 break
         if out_px is None:
-            if j is None or first + hold > n:
+            if j is None or first + hold > n or stuck:
                 break                                            # not finished yet: don't count it
             out_px = float(d.close.iat[j])
         busy_until = j if j is not None else s
@@ -182,7 +192,8 @@ DAILY = {
         stop=lambda d, s, e: _cap(min(float(d.low10.iat[s]), e - 1.5 * float(d.atr.iat[s])), e, 0.08)),
     "swing_pullback": dict(
         style="swing", entry="next_open", target_r=None, hold=5,
-        signal=lambda d: (d.close > d.sma200) & (d.rsi2 < 10),
+        signal=lambda d: (d.close > d.sma200) & (d.rsi2 < 10) & (d.sma50 > d.sma200) & (d.ret_1m > -0.10)
+        & (d.close >= 0.88 * d.prior_high20),                       # same as the scanner's setup
         exit=lambda d: d.close > d.sma5,
         stop=lambda d, s, e: _cap(e - 2 * float(d.atr.iat[s]), e, 0.08)),
     "btst_strong_close": dict(
@@ -197,6 +208,8 @@ def run_daily(name: str, frames: dict[str, pd.DataFrame], signal_override=None, 
     trades = []
     for sym, d in frames.items():
         sig = (signal_override or spec["signal"])(d)
+        if "unsafe" in d:                                    # the live lists leave these out, so the test does too
+            sig = sig & ~d.unsafe
         trades += simulate(d, sig, entry=spec["entry"], stop_fn=spec["stop"], target_r=spec["target_r"],
                            hold=spec["hold"], exit_signal=spec["exit"](d) if "exit" in spec else None,
                            next_open_exit=spec.get("next_open_exit", False), symbol=sym, trail=trail,
@@ -206,13 +219,14 @@ def run_daily(name: str, frames: dict[str, pd.DataFrame], signal_override=None, 
         return False, {"note": "no data"}
     cut = dates[int(len(dates) * (1 - OOS_SHARE))]
     ok, m = split_judge(trades, cut)
+    m["rules"] = safety.RULES
     m["symbols"], m["period"] = len(frames), [str(dates[0].date()), str(dates[-1].date())]
     return ok, m
 
 
 def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, top: int = 10) -> tuple[bool, dict]:
     """Monthly rotation; portfolio returns after charges vs NIFTY."""
-    panel = pd.concat([d.assign(symbol=s)[["date", "symbol", "open", "close", "sma200", "ret_6m_skip1", "value_cr"]]
+    panel = pd.concat([d.assign(symbol=s)[["date", "symbol", "open", "close", "sma200", "ret_6m_skip1", "value_cr", "unsafe"]]
                        for s, d in frames.items()])
     panel["month"] = panel.date.dt.to_period("M")
     firsts = panel.groupby("month").date.min().sort_values()
@@ -222,7 +236,7 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
         if nxt.empty:
             break
         day_rows = panel[panel.date == day].dropna(subset=["ret_6m_skip1", "sma200"])
-        pick = day_rows[(day_rows.close > day_rows.sma200) & (day_rows.value_cr >= 2)] \
+        pick = day_rows[(day_rows.close > day_rows.sma200) & (day_rows.value_cr >= 2) & ~day_rows.unsafe.astype(bool)] \
             .nlargest(top, "ret_6m_skip1").symbol.tolist()
         if not pick:
             continue
@@ -262,7 +276,7 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
                 "benchmark_return_pct": None if b_ret is None else b_ret * 100}
     a, b = summary(s[s.index < cut]), summary(s[s.index >= cut])
     ok = b["total_return_pct"] > 0 and (b["benchmark_return_pct"] is None or b["total_return_pct"] > b["benchmark_return_pct"])
-    return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()), "symbols": len(frames)}
+    return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()), "symbols": len(frames), "rules": safety.RULES}
 
 
 def _vwap(g: pd.DataFrame) -> pd.Series:
@@ -614,7 +628,10 @@ def latest() -> dict[str, "object"]:
 
 
 def passed_strategies() -> set[str]:
-    return {k for k, r in latest().items() if r.passed}
+    """Strategies whose latest test passed. A daily or momentum test saved before the safety check existed doesn't
+    count: real money waits for the lab to run again."""
+    daily = {*DAILY, *(n + TRAIL for n in DAILY), "momentum_6m"}
+    return {k for k, r in latest().items() if r.passed and (k not in daily or (r.metrics or {}).get("rules") == safety.RULES)}
 
 
 TRAIL = "_trail"

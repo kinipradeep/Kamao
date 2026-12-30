@@ -501,6 +501,9 @@ def auto_place(account_id: int, owner_id: int, t: Ticket, kite, now: dt.datetime
     equity = float(kite.margins().get("equity", {}).get("net", 0) or 0)
     short, held = sell_context(t, kite)
     problems = risk_problems(t, acct, quote, equity, now, short, held)
+    if t.side == "BUY":
+        from .safety import quote_problems
+        problems += quote_problems(quote)
     if problems:
         _audit(owner_id, account_id, "refused", asdict(t), {"problems": problems}, t.source, broker)
         raise TradeRefused("; ".join(problems))

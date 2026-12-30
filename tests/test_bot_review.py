@@ -13,7 +13,7 @@ def bars(start, closes, spread=0.01):
     d = pd.bdate_range(start, periods=len(closes))
     c = np.asarray(closes, float)
     return pd.DataFrame({"date": d, "open": c, "high": c * (1 + spread), "low": c * (1 - spread), "close": c,
-                         "volume": 1e5})
+                         "volume": 1e6})
 
 
 @pytest.fixture(autouse=True)

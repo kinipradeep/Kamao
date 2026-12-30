@@ -86,12 +86,17 @@ def propose(payload: dict, prices: dict[str, pd.DataFrame], equity: float = 0.0,
     weights = arm_weights()
     views = payload.get("llm_views", {})
     llm_up = {pid: {v["symbol"]: v.get("p_up_20d") for v in rows} for pid, rows in views.items()}
+    from . import safety
     cands = []
     for p in payload["predictions"]:
         sym, p20 = p["symbol"], p.get("p_up_20d_blend") or p.get("p_up_20d")
         if p20 is None or p20 < thr or (held and sym in held) or sym not in prices:
             continue
         if (p.get("sentiment") or 0) < -0.2 or p.get("exp_pct_20d", 0) <= 0:
+            continue
+        why = safety.problems(prices[sym])
+        if why:
+            log.info("idea %s left out: %s", sym, why[0])
             continue
         arms = ["quant"]
         for pid, m in llm_up.items():
@@ -193,13 +198,24 @@ def simulate(idea: TradeIdea, px: pd.DataFrame, bars: pd.DataFrame | None = None
         if r.high >= idea.target:
             return "target", idea.target / idea.entry - 1, idea.made_on
         return "time", float(r.close) / idea.entry - 1, idea.made_on
-    d = d[pd.to_datetime(d.date).dt.date > idea.made_on].head(idea.horizon)
-    for r in d.itertuples(index=False):
-        if r.low <= idea.stop:                          # stop first if both hit the same day
-            return "stop", idea.stop / idea.entry - 1, pd.Timestamp(r.date).date()
+    from .safety import locked_down
+    after = d[pd.to_datetime(d.date).dt.date > idea.made_on]
+    d, prev, stuck = after.head(idea.horizon), idea.entry, False
+    for r in after.itertuples(index=False):             # a locked stock can only be sold on a later day
+        n_left = len(d) and pd.Timestamp(r.date) <= pd.Timestamp(d.date.iloc[-1])
+        if not n_left and not stuck:
+            break
+        locked = locked_down(r.low, r.high, r.close, prev)
+        prev = r.close
+        if stuck or r.low <= idea.stop:                 # stop first if both hit the same day
+            if locked:                                  # lower circuit all day: nobody to sell to
+                stuck = True
+                continue
+            px_out = float(r.open) if stuck else min(idea.stop, float(r.open))       # a gap below the stop fills at the open
+            return "stop", px_out / idea.entry - 1, pd.Timestamp(r.date).date()
         if r.high >= idea.target:
             return "target", idea.target / idea.entry - 1, pd.Timestamp(r.date).date()
-    if len(d) >= idea.horizon:
+    if len(d) >= idea.horizon and not stuck:
         last = d.iloc[-1]
         return "time", float(last.close) / idea.entry - 1, pd.Timestamp(last.date).date()
     return None
