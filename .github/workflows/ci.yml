@@ -21,10 +21,12 @@ jobs:
       - name: Dependency vulnerabilities (pip-audit)
         # Accepted: kiteconnect hard-pins autobahn 19.11.2. Both advisories affect WebSocket *servers*
         # (redirect header injection; compressed-frame size limit). We only use the client, to Zerodha.
+        # Accepted by the owner, 30 Dec 2026: CVE-2026-92786 (lightgbm <= 4.7.0, no fixed release yet) needs a crafted
+        # model file; Kamao loads only files it trained itself. Remove this exception when a fixed version is out.
         run: |
           pip install pip-audit
           pip-audit -r requirements.txt --progress-spinner off \
-            --ignore-vuln PYSEC-2020-25 --ignore-vuln PYSEC-2026-4027
+            --ignore-vuln PYSEC-2020-25 --ignore-vuln PYSEC-2026-4027 --ignore-vuln CVE-2026-92786
       - name: Shell scripts (shellcheck)
         run: pip install shellcheck-py && shellcheck -S warning deploy/*.sh ops/*.sh
       - name: Research module demo (synthetic data)
