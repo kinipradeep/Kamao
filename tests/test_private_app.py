@@ -1105,3 +1105,28 @@ def test_data_coverage_page(people, fake, monkeypatch):
     with Session() as s:
         s.query(CompanySite).delete()
         s.commit()
+
+
+def test_risk_desk_page(people, fake, monkeypatch):
+    import numpy as np
+    import pandas as pd
+    from research_private import kindex
+    from research_private.kite import server
+    from research_private.kite.store import IndexRebalance, Session
+    server._tries.clear()
+    days = pd.bdate_range(end="2026-12-11", periods=400)
+    g = np.random.default_rng(1)
+    C = 100 * np.exp(pd.DataFrame({"RSKA": g.normal(0, .04, 400), "RSKB": g.normal(0, .04, 400)}, index=days).cumsum())
+    monkeypatch.setattr(kindex, "load_prices", lambda s: (C, C * 0 + 1e6))
+    monkeypatch.setattr(kindex, "bench_series", lambda *a: C.RSKA)
+    admin, _ = _admin_client(server.app)
+    with Session() as s:
+        s.add(IndexRebalance(made_at=dt.datetime.now(dt.timezone.utc), asof=dt.date(2026, 12, 11), kind="manual", invested=0.8, sectors=[],
+                             changes={}, members=[{"symbol": "RSKA", "weight": 0.4}, {"symbol": "RSKB", "weight": 0.4}]))
+        s.commit()
+    page = admin.get("/risk").text
+    assert "Kamao Index (target)" in page and "Bad day" in page and "RSKA" in page and "over the 3.0% limit" in page
+    assert 'href="/risk"' in admin.get("/").text
+    with Session() as s:
+        s.query(IndexRebalance).delete()
+        s.commit()

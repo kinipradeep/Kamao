@@ -131,7 +131,7 @@ def test_live_needs_lab_pass_then_places_order_stop_and_closes_by_1515(world):
     r = ap.cycle(now=at(9, 30), kite=k, quotes={"APLIVE": 100.1})
     assert all(e["mode"] == "paper" for e in r["entries"]) and not k.orders      # lab hasn't passed intraday
     with Session() as s:
-        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={}))
+        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={"judge": "luck-1"}))
         s.query(AutoPosition).delete()
         s.commit()
     r = ap.cycle(now=at(9, 31), kite=k, quotes={"APLIVE": 100.1})
@@ -155,7 +155,7 @@ def test_live_needs_lab_pass_then_places_order_stop_and_closes_by_1515(world):
 def test_daily_loss_and_drawdown_stops(world):
     st = ap.update(live_on=True)
     with Session() as s:
-        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={}))
+        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={"judge": "luck-1"}))
         for i in range(3):                                          # -₹600 each today: -₹1,800 > 3% of ₹50,000
             s.add(AutoPosition(mode="live", style="intraday", strategy="x", symbol=f"APL{i}", product="MIS", qty=1,
                                entry=100, stop=99, opened_on=DAY, exit_by=DAY, status="closed", pnl=-600.0,

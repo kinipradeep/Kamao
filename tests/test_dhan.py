@@ -257,7 +257,7 @@ def pots(monkeypatch):
         s.add(Recommendation(run_on=DAY, horizon="intraday", rank=1, symbol="DHTEST", score=70.0, close=100.0,
                              entry=100.0, stop=98.5, target=103.0, rr=2.0, hold_days=0, qty=1, setups=["gap_and_go"],
                              reasons=[], flags=[], facts={}, llm={"x": {"verdict": "take"}}, p_up=0.65))
-        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={}))
+        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={"judge": "luck-1"}))
         s.commit()
         ids = (admin.id, a.id, made_admin)
     monkeypatch.setattr(dhan, "ALLOW_ORDERS", True)

@@ -154,7 +154,9 @@ def run_active(frames: dict[str, pd.DataFrame]) -> dict[str, set[str]]:
 
 
 def backtest(conditions: list[dict], frames: dict[str, pd.DataFrame]) -> tuple[bool, dict]:
-    """Buy the next open after the screen fires; swing exits (stop 10-day low / 1.5 ATR max 8%, 2R, 10 days)."""
-    from . import lab
+    """Buy the next open after the screen fires; swing exits (stop 10-day low / 1.5 ATR max 8%, 2R, 10 days). Every
+    distinct set of conditions tried counts towards the luck test."""
+    from . import lab, luck
     conds = validate(conditions)
-    return lab.run_daily("swing_breakout", frames, signal_override=lambda d: evaluate(d, conds))
+    ok, m = lab.run_daily("swing_breakout", frames, signal_override=lambda d: evaluate(d, conds))
+    return luck.judge(ok, m, luck.record([luck.key("screen", conds)]))

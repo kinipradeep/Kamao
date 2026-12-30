@@ -43,14 +43,15 @@ Model: {% for g in ('swing', 'intraday', 'btst', 'ishort') %}{{ g }} {{ (dmodels
 <p class="muted">If "Actual" runs well below "Predicted", the engine is too optimistic: the weekly refit corrects it once there are enough closed ideas.</p>{% endif %}</div>
 
 <div class="card"><h3>Strategy lab <span class="muted">(backtests after Zerodha charges; real money only for strategies that pass)</span></h3>
-<table><tr><th>Strategy</th><th>Style</th><th>Result</th><th>Out-of-sample trades</th><th>Win rate</th><th>Avg net / trade</th><th>Profit factor</th><th>Tested</th></tr>
+<table><tr><th>Strategy</th><th>Style</th><th>Result</th><th>Out-of-sample trades</th><th>Win rate</th><th>Avg net / trade</th><th>Profit factor</th><th>Chance it's real</th><th>Tested</th></tr>
 {% for name, r in a.lab.items() if not name.startswith('decision_') %}{% set o = r.metrics.get('out_of_sample', {}) %}<tr><td>{{ name.replace('_', ' ') }}</td><td>{{ r.style }}</td><td class="{{ 'pos' if r.passed else 'neg' }}">{{ 'passed' if r.passed else 'not passed' }}</td>
 <td>{{ o.get('trades', o.get('months', '—')) }}{% if o.get('months') %} months{% endif %}</td><td>{% if o.get('win_rate') is not none %}{{ '%.0f'|format(o.win_rate * 100) }}%{% elif o.get('win_months') is not none %}{{ '%.0f'|format(o.win_months * 100) }}% months{% else %}—{% endif %}</td>
 <td>{% if o.get('avg_net_pct') is not none %}{{ '%+.2f'|format(o.avg_net_pct) }}%{% elif o.get('total_return_pct') is not none %}{{ '%+.1f'|format(o.total_return_pct) }}% total{% if o.get('benchmark_return_pct') is not none %} (NIFTY {{ '%+.1f'|format(o.benchmark_return_pct) }}%){% endif %}{% else %}{{ r.metrics.get('note', '—') }}{% endif %}</td>
-<td>{{ o.get('profit_factor', '—') }}</td><td>{{ r.run_at.strftime('%d %b %H:%M') }}</td></tr>
-{% else %}<tr><td colspan="8" class="muted">Not run yet. It runs every Saturday, or press the button (log in to Zerodha first so it can download 15-minute candles for the day-trade test).</td></tr>{% endfor %}</table>
+<td>{{ o.get('profit_factor', '—') }}</td><td>{% if r.metrics.get('confidence') is not none and r.metrics.get('judge') %}{{ '%.0f'|format(r.metrics.confidence * 100) }}%<br><span class="muted">after {{ r.metrics.tries }} tries</span>{% elif r.metrics.get('judge') %}<span class="muted">too little data</span>{% else %}<span class="muted">run the lab again</span>{% endif %}</td><td>{{ r.run_at.strftime('%d %b %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="9" class="muted">Not run yet. It runs every Saturday, or press the button (log in to Zerodha first so it can download 15-minute candles for the day-trade test).</td></tr>{% endfor %}</table>
 <form method="post" action="/autopilot/lab" style="margin-top:8px"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost" {{ 'disabled' if lab_state.running }}>{{ 'Lab running…' if lab_state.running else 'Run the lab now' }}</button></form>
 {% if lab_state.error %}<p class="err">{{ lab_state.error }}</p>{% endif %}
+<p class="muted">"Chance it's real" allows for how many strategies have been tried: test enough of them and one looks good by luck. Real money and trailing stops need 95%, on top of the older checks. Most strategies should fail this.</p>
 <p class="muted">Each style also has a live check from its own results: once a style has 20 closed trades, its size follows a quarter of its Kelly estimate{% for k, v in a.kelly.items() %}{% if v is not none %} · {{ k }} {{ '%+.2f'|format(v) }}{% endif %}{% endfor %}. A style whose estimate turns negative stops opening new trades until it recovers.</p></div>
 
 <div class="card"><h3>Zerodha pot: settings and limits</h3>

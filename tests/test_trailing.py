@@ -51,8 +51,8 @@ def test_lab_compares_trailing_with_fixed_exits():
     assert ok_t and trailing["out_of_sample"]["avg_net_pct"] > fixed["out_of_sample"]["avg_net_pct"]
     with Session() as s:
         s.query(LabResult).delete()
-        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=ok_f, metrics=fixed))
-        s.add(LabResult(strategy="intraday_orb_trail", style="intraday", passed=ok_t, metrics=trailing))
+        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=ok_f, metrics={**fixed, "judge": "luck-1"}))
+        s.add(LabResult(strategy="intraday_orb_trail", style="intraday", passed=ok_t, metrics={**trailing, "judge": "luck-1"}))
         s.commit()
     assert lab.trailing_wins(("intraday_orb",)) and not lab.trailing_wins(("swing_breakout",))
     with Session() as s:
@@ -76,9 +76,9 @@ class TrailKite(FakeKite):
 def lab_says_trail():
     with Session() as s:
         s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True,
-                        metrics={"out_of_sample": {"avg_net_pct": 0.2}}))
+                        metrics={"judge": "luck-1", "out_of_sample": {"avg_net_pct": 0.2}}))
         s.add(LabResult(strategy="intraday_orb_trail", style="intraday", passed=True,
-                        metrics={"out_of_sample": {"avg_net_pct": 0.4}}))
+                        metrics={"judge": "luck-1", "out_of_sample": {"avg_net_pct": 0.4}}))
         s.commit()
 
 

@@ -449,6 +449,10 @@ def _build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now:
     from . import safety
     rows = {q["symbol"]: q for q in quotes.to_dict("records")}
     today = now.astimezone(IST).date()
+    from . import crowding
+    live = [x["symbol"] for x in feats if x["symbol"] in (chartink or {}) or _hits(x, setups)]
+    before = {s: daily[s][pd.to_datetime(daily[s].date).dt.date < today] for s in live}
+    traps = crowding.check(live, today, before)
     out = []
     for x in feats:
         hits = _hits(x, setups)
@@ -461,6 +465,10 @@ def _build(quotes: pd.DataFrame, daily: dict[str, pd.DataFrame], mode: str, now:
         why = safety.problems(px[pd.to_datetime(px.date).dt.date < today], rows[x["symbol"]])
         if why:
             log.info("%s left out: %s", x["symbol"], why[0])
+            continue
+        trap = traps.get(x["symbol"])
+        if trap and trap.blocked:
+            log.info("%s left out as a possible trap (%d): %s", x["symbol"], trap.score, "; ".join(trap.why))
             continue
         keys = [k for k, _ in hits]
         val, flags = score(x, keys, float(rs[x["symbol"]]), sents.get(x["symbol"]), events.get(x["symbol"], []),

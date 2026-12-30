@@ -9,7 +9,9 @@ Rules of the lab
     charge weigh as they will on a small account;
   * the first 60% of the period is "in-sample", the last 40% "out-of-sample"; a strategy passes only if
     both halves are profitable and the out-of-sample half has >= 30 trades and a profit factor >= 1.15
-    (momentum rotation: beats NIFTY out-of-sample with a positive return).
+    (momentum rotation: beats NIFTY out-of-sample with a positive return);
+  * on top of that, the chance that the edge is real and not the luckiest of everything ever tried must be 95% (luck.py,
+    owner decision, 30 Dec 2026). Results saved before this rule don't unlock real money or trailing stops.
 Strategies
   swing_breakout     20-day high on 1.5x volume above the 50-day; stop 10-day low / 1.5 ATR (max 8%); 2R; 10 days
   swing_pullback     2-day RSI under 10 above the 200-day; stop 2 ATR (max 8%); exit above the 5-day average or 5 days
@@ -40,7 +42,7 @@ import math
 from typing import Callable
 import numpy as np
 import pandas as pd
-from . import costs, safety, trail as trailing
+from . import costs, luck, safety, trail as trailing
 
 log = logging.getLogger("lab")
 POSITION_VALUE = 10_000.0
@@ -171,13 +173,14 @@ def stats(trades: list[dict]) -> dict:
             "max_drawdown_pct": round(dd * 100, 2)}
 
 
-def split_judge(trades: list[dict], cut: pd.Timestamp) -> tuple[bool, dict]:
+def split_judge(trades: list[dict], cut: pd.Timestamp, style: str = "intraday") -> tuple[bool, dict]:
     ins = [t for t in trades if t["date"] < cut]
     oos = [t for t in trades if t["date"] >= cut]
     a, b = stats(ins), stats(oos)
     ok = (b.get("trades", 0) >= MIN_OOS_TRADES and b.get("profit_factor", 0) >= MIN_PROFIT_FACTOR
           and b.get("avg_net_pct", -1) > 0 and a.get("avg_net_pct", -1) > 0)
-    return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date())}
+    return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()),
+                "evidence": luck.evidence(luck.periods(trades, style))}
 
 
 # ------------------------------------------------------------------ daily strategies
@@ -218,7 +221,7 @@ def run_daily(name: str, frames: dict[str, pd.DataFrame], signal_override=None, 
     if not dates:
         return False, {"note": "no data"}
     cut = dates[int(len(dates) * (1 - OOS_SHARE))]
-    ok, m = split_judge(trades, cut)
+    ok, m = split_judge(trades, cut, spec["style"])
     m["rules"] = safety.RULES
     m["symbols"], m["period"] = len(frames), [str(dates[0].date()), str(dates[-1].date())]
     return ok, m
@@ -230,7 +233,10 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
                        for s, d in frames.items()])
     panel["month"] = panel.date.dt.to_period("M")
     firsts = panel.groupby("month").date.min().sort_values()
-    rets, held, months = [], set(), []
+    rets, held, months, lead = [], set(), [], []
+    index = None
+    if bench is not None and len(bench):
+        index = bench.assign(date=pd.to_datetime(bench["date"])).sort_values("date").set_index("date").close.astype(float)
     for m, day in firsts.items():
         nxt = firsts[firsts > day]
         if nxt.empty:
@@ -255,6 +261,8 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
             rets.append(float(np.mean(r)))
             months.append(day)
             held = set(pick)
+            a, b = (index[:day], index[:end]) if index is not None else ((), ())
+            lead.append(rets[-1] - (float(b.iat[-1] / a.iat[-1] - 1) if len(a) else 0.0))
     if len(rets) < 12:
         return False, {"note": f"only {len(rets)} months of data"}
     s = pd.Series(rets, index=months)
@@ -276,7 +284,8 @@ def run_momentum(frames: dict[str, pd.DataFrame], bench: pd.DataFrame | None, to
                 "benchmark_return_pct": None if b_ret is None else b_ret * 100}
     a, b = summary(s[s.index < cut]), summary(s[s.index >= cut])
     ok = b["total_return_pct"] > 0 and (b["benchmark_return_pct"] is None or b["total_return_pct"] > b["benchmark_return_pct"])
-    return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()), "symbols": len(frames), "rules": safety.RULES}
+    return ok, {"in_sample": a, "out_of_sample": b, "cut": str(cut.date()), "symbols": len(frames), "rules": safety.RULES,
+                "evidence": luck.evidence(lead)}
 
 
 def _vwap(g: pd.DataFrame) -> pd.Series:
@@ -596,6 +605,9 @@ def run(symbols: list[str] | None = None, kite=None, frames=None, bench=None, in
             ok, m = run_open_inside(three_min, side, trail=tr)
             results[name + sfx] = {"passed": ok, "metrics": m}
     init_db()
+    tries = luck.record(luck.key(f"{name}|{r['metrics'].get('rules') or 'first'}") for name, r in results.items())
+    for r in results.values():
+        r["passed"], r["metrics"] = luck.judge(r["passed"], r["metrics"], tries)
     with Session() as s:
         for name, r in results.items():
             s.add(LabResult(strategy=name, style=STYLE[name.removesuffix(TRAIL)], passed=r["passed"],
@@ -627,11 +639,16 @@ def latest() -> dict[str, "object"]:
     return {r.strategy: r for r in rows}
 
 
-def passed_strategies() -> set[str]:
-    """Strategies whose latest test passed. A daily or momentum test saved before the safety check existed doesn't
-    count: real money waits for the lab to run again."""
+def _counts(name: str, r) -> bool:
+    """A pass under today's rules: the luck test for all, and the safety check for daily and momentum tests. Anything
+    older waits for the lab to run again."""
+    m = r.metrics or {}
     daily = {*DAILY, *(n + TRAIL for n in DAILY), "momentum_6m"}
-    return {k for k, r in latest().items() if r.passed and (k not in daily or (r.metrics or {}).get("rules") == safety.RULES)}
+    return bool(r.passed and m.get("judge") == luck.RULES and (name not in daily or m.get("rules") == safety.RULES))
+
+
+def passed_strategies() -> set[str]:
+    return {k for k, r in latest().items() if _counts(k, r)}
 
 
 TRAIL = "_trail"
@@ -650,7 +667,7 @@ def trailing_wins(strategies) -> bool:
     got = latest()
     for name in strategies:
         t, f = got.get(name + TRAIL), got.get(name)
-        if t is None or not t.passed or _oos(t) is None:
+        if t is None or not _counts(name + TRAIL, t) or _oos(t) is None:
             continue
         if f is None or _oos(f) is None or _oos(t) > _oos(f):
             return True

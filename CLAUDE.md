@@ -90,6 +90,15 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   over-stretched price, thin trading or narrow circuit band. The lab applies the same columns; daily and momentum lab
   passes from older rules don't unlock real money. The long-term list needs fundamentals that pass every minimum.
   Outcomes and backtests never assume a sell while a stock is locked, and a gap fills at the open, not at the stop.
+- Risk desk (`riskdesk.py`, owner decision 30 Dec 2026): forecasts what a whole book could lose (bad day = worst 1 in 40,
+  correlated groups, three largest locked, days to sell). It may only shrink or block a buy of the index or the
+  Autopilot, never enlarge one, pick a stock or force a sale. Real money needs measured risk: no price history or a
+  model error means no buy. Index bad-day limit 3% (1-5 in settings); the Autopilot's is its daily loss stop.
+- Crowding / trap score (`crowding.py`, owner decision 30 Dec 2026): 25+ is a warning, 50+ blocks a new buy; it never raises a
+  score, picks or sells. "Not checked" is never shown as clear. Its points are judgement until live results test them.
+- Luck test (`luck.py`, owner decision 30 Dec 2026): a lab pass also needs 95% confidence (deflated Sharpe) that the edge isn't
+  the luckiest of every strategy ever tried. `strategy_trials` only grows: never purge or reset it, and count every new
+  strategy or screen tested. Never lower the 95% to make a strategy pass.
 - Fundamentals (owner decision, 30 Dec 2026): Kamao collects them itself, with no dependence on a browser session.
   Order: NSE feeds (`invplat/agents/fundamentals.py`, `shareholding.py`, polled every 15 min through `feeds.py`), then the
   companies' own investor pages (`ir_reader.py`, private DB only, never on the members' site), then an optional export.
