@@ -8,7 +8,7 @@
 <div class="card" style="margin:0"><div class="muted">Dhan basket</div><div class="big">₹{{ '{:,.0f}'.format(st.capital) }}</div><div class="muted">{% if cur and cur.basket_at %}sent {{ cur.basket_at.strftime('%d %b %H:%M') }}{% elif cur %}this rebuild hasn't been sent to Dhan{% endif %} · {{ ix.book|length }} stocks held by the index</div></div>
 </div>
 {% if not c.live_buys %}<p class="err"><b>Dhan index buys are off.</b> Sells still work. Switch buys on in Settings below.</p>{% endif %}
-{% set g = ix.scores.gate if ix.scores else none %}<p class="{{ 'muted' if g and g.passed >= st.size else 'err' }}">{% if g %}{{ g.passed }} of {{ g.scored }} scored stocks pass the fundamentals check.{% if g.passed < st.size %} That's fewer than {{ st.size }}, so the index holds fewer stocks and more cash. Import a Screener export below to fill in missing figures.{% endif %}{% else %}The fundamentals check hasn't run yet: import fundamentals below, then press Rebuild now.{% endif %}</p>
+{% set g = ix.scores.gate if ix.scores else none %}<p class="{{ 'muted' if g and g.passed >= st.size else 'err' }}">{% if g %}{{ g.passed }} of {{ g.scored }} scored stocks pass the fundamentals check.{% if g.passed < st.size %} That's fewer than {{ st.size }}, so the index holds fewer stocks and more cash. <a href="/coverage">See what's missing</a>.{% endif %}{% else %}The fundamentals check hasn't run yet: press Rebuild now.{% endif %}</p>
 {% set bad = cur.members|selectattr('alert')|list if cur else [] %}{% if bad %}<div class="err"><b>Check by hand:</b> {% for m in bad %}{{ m.symbol }}: {{ m.alert }}{{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
 <div class="card" style="margin:8px 0"><b>Live</b> <span class="muted" id="ix-at"></span>
 <div class="row" id="ix-live"><span class="muted">Loading live prices…</span></div></div>
@@ -57,7 +57,7 @@
 {% else %}<p class="muted">Not run yet. It runs every Saturday after downloading three years of daily candles, or press Run backtest.</p>{% endif %}</div>
 
 <div class="card"><h3>Import fundamentals</h3>
-<p class="muted">Kamao stores exchange filings as they come out, and has no feed for promoter pledge, so a Screener export fills the gaps. On Screener, open a screen covering your universe, add these columns and export it as CSV: NSE Code, Return on equity, Return on capital employed, Debt to equity, Pledged percentage, Price to Earning, Cash from operations last year, Profit after tax last year, Profit after tax preceding year. Figures count for 120 days. Private to this app.</p>
+<p class="muted">Optional. Kamao now collects this itself (see <a href="/coverage">Data coverage</a>); an export is only a stopgap for stocks it hasn't filled yet. NSE filings and company documents always win over it. On Screener, open a screen covering your universe, add these columns and export it as CSV: NSE Code, Return on equity, Return on capital employed, Debt to equity, Pledged percentage, Price to Earning, Cash from operations last year, Profit after tax last year, Profit after tax preceding year. Figures count for 120 days. Private to this app.</p>
 <form method="post" action="/index/fundamentals" enctype="multipart/form-data"><input type="hidden" name="token" value="{{ csrf }}"><input type="file" name="file" accept=".csv,text/csv" required> <button class="btn ghost">Import CSV</button></form></div>
 
 <div class="card"><h3>Settings</h3><form method="post" action="/index/settings"><input type="hidden" name="token" value="{{ csrf }}">

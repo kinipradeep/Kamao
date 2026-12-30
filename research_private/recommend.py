@@ -321,7 +321,7 @@ def fundamentals_gate(symbols: list[str], today: dt.date) -> dict[str, tuple[str
             bad.append(f"debt/equity {f['debt_to_equity']:.1f}")
         if num("pledged_pct") is not None and f["pledged_pct"] > conf["max_pledge"]:
             bad.append(f"promoter pledge {f['pledged_pct']:.0f}%")
-        if bad:
+        if bad and not f.get("conflict"):
             out[sym] = ("severe", ", ".join(bad))
     return out
 

@@ -1074,3 +1074,34 @@ def test_index_page_settings_and_rebuild(people, fake, monkeypatch):
         s.query(IndexRebalance).delete()
         s.query(IndexState).delete()
         s.commit()
+
+
+def test_data_coverage_page(people, fake, monkeypatch):
+    from research_private import coverage, ir_reader
+    from research_private.kite import server
+    from research_private.kite.store import CompanySite, Session
+    server._tries.clear()
+    monkeypatch.setattr(coverage, "focus", lambda n: ["COVA", "COVB"])
+    monkeypatch.setattr(ir_reader, "run", lambda **kw: {"read": [{"symbol": "COVA", "status": "ok", "docs": 2}]})
+    monkeypatch.setattr(coverage, "snapshot", lambda *a: {})
+    admin, _ = _admin_client(server.app)
+    page = admin.get("/coverage").text
+    assert "Data coverage" in page and "COVA" in page and "0 of 2 (0%)" in page and "no data" in page
+    tok = _tok(admin, "/coverage")
+    r = admin.post("/coverage/site", data={"token": tok, "symbol": "cova", "url": "www.cova.example/investors"}, follow_redirects=True)
+    assert "Saved. COVA" in r.text and "cova.example/investors" in r.text
+    assert "normal web address" in admin.post("/coverage/site", data={"token": tok, "symbol": "COVA", "url": "http://10.0.0.1/"}, follow_redirects=True).text
+    assert admin.post("/coverage/read", data={"token": "bad"}).status_code == 400
+    admin.post("/coverage/read", data={"token": tok})
+    import time as _t
+    for _ in range(50):
+        if not server._IR_JOB["running"]:
+            break
+        _t.sleep(0.05)
+    assert "Read 1 companies: 1 worked, 2 documents" in admin.get("/coverage?only=1").text
+    monkeypatch.setattr(coverage, "history", lambda: [{"day": "2026-12-29", "pct": 10, "warnings": ["a feed <b>stopped</b>"]}])
+    home = admin.get("/").text
+    assert "a feed &lt;b&gt;stopped" in home and "/coverage" in home
+    with Session() as s:
+        s.query(CompanySite).delete()
+        s.commit()

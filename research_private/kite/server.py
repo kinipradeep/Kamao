@@ -334,7 +334,12 @@ def home(request: Request, u: PrivateUser = Depends(me)):
             dhold = dhan.get_client(dacct.id).holdings()
         except Exception as e:                         # Dhan down / session revoked: the page still loads
             derr = str(e)[:200]
-    return render(request, "p_home.html", u, st=st, acct=acct, holdings=hold.to_dict("records"), summary=summary,
+    data_warn = []
+    if u.role == "admin":
+        from .. import coverage
+        hist = coverage.history()
+        data_warn = hist[-1].get("warnings", []) if hist else []
+    return render(request, "p_home.html", u, data_warn=data_warn, st=st, acct=acct, holdings=hold.to_dict("records"), summary=summary,
                   research=can_see_research(u), allow_orders=settings.KITE_ALLOW_ORDERS, dacct=dacct, dst=dst,
                   why_off=trading.blockers(acct, "zerodha") if acct else [],
                   data_app=auth.data_app() if u.role == "admin" and acct and settings.KITE_API_KEY
@@ -794,6 +799,57 @@ def _run_lab():
         _LAB["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
         _LAB["running"], _LAB["finished"] = False, time.time()
+
+
+_IR_JOB = {"running": False, "note": None}
+
+
+@app.get("/coverage", response_class=HTMLResponse)
+def coverage_page(request: Request, only: int = 0, msg: str = "", u: PrivateUser = Depends(admin_only)):
+    from .. import coverage, ir_reader
+    rows = coverage.table(coverage.focus(ir_reader.COMPANIES))
+    tot, feed = coverage.totals(rows), coverage.feeds()
+    if only:
+        rows = [r for r in rows if not r["complete"] or r["late"] or r["conflict"]]
+    return render(request, "p_coverage.html", u, rows=rows, tot=tot, feeds=feed, only=only, msg=msg[:300], job=_IR_JOB,
+                  limit=ir_reader.COMPANIES, docs=ir_reader.DOCS_PER_DAY,
+                  warn=coverage.warnings(tot, feed, coverage.history(), dt.datetime.now(coverage.IST).date()))
+
+
+@app.post("/coverage/read")
+def coverage_read(request: Request, token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import coverage, ir_reader
+
+    def job():
+        try:
+            out = ir_reader.run(limit=ir_reader.COMPANIES)
+            done = out["read"]
+            _IR_JOB["note"] = out.get("note") or (f"Read {len(done)} companies: {sum(x['status'] == 'ok' for x in done)} worked, "
+                                                  f"{sum(x['docs'] for x in done)} documents")
+            coverage.snapshot()
+        except Exception as e:
+            logging.getLogger("ir_reader").exception("company-site run failed")
+            _IR_JOB["note"] = f"Stopped: {type(e).__name__}: {e}"[:300]
+        finally:
+            _IR_JOB["running"] = False
+    if not _IR_JOB["running"]:
+        _IR_JOB.update(running=True, note=None)
+        __import__("threading").Thread(target=job, daemon=True).start()
+    return RedirectResponse("/coverage?msg=" + quote_plus("Reading company sites in the background: refresh in a few minutes"), 303)
+
+
+@app.post("/coverage/site")
+def coverage_site(request: Request, symbol: str = Form(...), url: str = Form(...), token: str = Form(""),
+                  u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import ir_reader
+    try:
+        ir_reader.set_website(symbol.strip().upper()[:32], url)
+        msg = f"Saved. {symbol.strip().upper()[:32]} is read in the next run"
+    except ValueError as e:
+        msg = str(e)
+    return RedirectResponse("/coverage?msg=" + quote_plus(msg), 303)
 
 
 _INDEX_JOB = {"running": False, "error": None, "building": False, "built": None}

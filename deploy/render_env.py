@@ -36,6 +36,7 @@ DEFAULTS = {
     "RECO_MIN_SCORE": "45", "RECO_PROVIDERS": "", "INTRADAY_TOP_N": "8", "INTRADAY_MIN_SCORE": "40",
     "SHORT_TOP_N": "5", "SHORT_MIN_VALUE_CR": "25", "ROLLING_TOP_N": "3",
     "BROKERAGE_MIS_PER_ORDER": "20", "BROKERAGE_BTST_PER_ORDER": "20", "CHARTINK_TOP_N": "0",
+    "IR_COMPANIES": "50", "IR_DOCS_PER_DAY": "60", "IR_PROVIDERS": "anthropic,gemini,openai",
 }
 # Only from kamao.env / the environment, never carried over from old generated files: earlier versions
 # wrote a localhost-only allowlist there, which would lock everyone out of the app now served on 443.
@@ -50,7 +51,7 @@ PRIVATE = ["KITE_API_KEY", "KITE_API_SECRET", "KITE_TOKEN_KEY", "KITE_ALLOW_ORDE
            "RECO_TOP_N", "RECO_MIN_SCORE", "RECO_PROVIDERS", "CHARTINK_WEBHOOK_SECRET", "INTRADAY_TOP_N",
            "INTRADAY_MIN_SCORE", "SHORT_TOP_N", "SHORT_MIN_VALUE_CR",
            "ROLLING_TOP_N", "BROKERAGE_MIS_PER_ORDER", "BROKERAGE_BTST_PER_ORDER",
-           "CHARTINK_TOP_N"]
+           "CHARTINK_TOP_N", "IR_COMPANIES", "IR_DOCS_PER_DAY", "IR_PROVIDERS", "SITE_NAME", "CONTACT_EMAIL"]
 
 
 class ConfigError(SystemExit):
@@ -96,7 +97,7 @@ def validate(v: dict) -> list[str]:
             errs.append(f"{k}: must be a single line")
     for k in ("SCAN_UNIVERSE_SIZE", "SCAN_MIN_PRICE", "SCAN_MIN_VALUE_CR", "RECO_TOP_N", "RECO_MIN_SCORE",
               "INTRADAY_TOP_N", "INTRADAY_MIN_SCORE", "SHORT_TOP_N", "SHORT_MIN_VALUE_CR", "ROLLING_TOP_N",
-              "CHARTINK_TOP_N"):
+              "CHARTINK_TOP_N", "IR_COMPANIES", "IR_DOCS_PER_DAY"):
         if not re.fullmatch(r"\d+(\.\d+)?", v[k]):
             errs.append(f"{k} must be a number")
     for k in ("BROKERAGE_MIS_PER_ORDER", "BROKERAGE_BTST_PER_ORDER"):

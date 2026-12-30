@@ -199,7 +199,12 @@ A separate service with its own database, served by Caddy on port 443 at its own
 **Kamao Index (Index tab).** Your own index of 30 stocks across sectors and sizes, aiming to beat NIFTY 50. The Dhan basket defaults to ₹2,00,000.
 
 **Fundamentals decide what can enter.** A stock needs complete, recent figures that pass every minimum: ROE and ROCE ≥ 12%, debt/equity ≤ 1, positive operating cash flow, two profitable years and promoter pledge ≤ 5% (lenders: ROE, profit and pledge only). Missing data means no entry. If fewer than 30 stocks pass, the index holds fewer stocks and more cash.
-- **Where the figures come from:** exchange filings, which Kamao stores only as they come out, plus your Screener export (Index → Import fundamentals) or browser capture. There's no pledge feed, so pledge comes only from the export or capture. Export figures count for 120 days.
+- **Where the figures come from:** Kamao collects them itself; no browser or Screener needed.
+  1. **NSE's feeds**, every 15 minutes day and night: results, annual reports, and shareholding patterns (promoter pledges and other encumbrances). A file that can't be read is retried later. NSE always wins.
+  2. **Each company's own investor pages**, nightly at 22:30 or from **Research → Data coverage**: the newest annual report, results and shareholding PDFs, for past years and gaps. An AI model copies the numbers; code then checks that each is printed on the page, in the stated unit, and that the accounts add up. Figures that fail are dropped, never guessed.
+  3. An optional Screener export or browser capture, only as a stopgap.
+- **Ratios are calculated here**, including P/E on the last twelve months' profit. If NSE and the company's document disagree by more than 2%, the stock counts as "no data" until that's settled.
+- **Data coverage** shows, per stock, what's missing, how old it is, where it came from and what's overdue; Home warns when a feed stops or coverage drops. It starts with 50 companies (`IR_COMPANIES`, with `IR_DOCS_PER_DAY` as the AI budget). Command line: `python -m research_private.kite ir [SYMBOL ...]`.
 
 How passing stocks are ranked, as percentiles:
 - **Quality (45%):** ROE, ROCE, debt/equity, operating cash flow / profit and profit growth.

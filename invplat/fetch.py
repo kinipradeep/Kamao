@@ -32,10 +32,15 @@ def _allowed(url: str) -> bool:
     if base not in _robots:
         r = rp.RobotFileParser()
         try:
-            resp = requests.get(base + "/robots.txt", timeout=10,
-                                headers={"User-Agent": settings.USER_AGENT})
+            at = base + "/robots.txt"
+            for _ in range(3):                      # follow redirects ourselves: each hop is checked (SSRF)
+                resp = requests.get(at, timeout=10, headers={"User-Agent": settings.USER_AGENT}, allow_redirects=False)
+                if not resp.is_redirect:
+                    break
+                at = requests.compat.urljoin(at, resp.headers.get("location", ""))
+                _guard(at)
             r.parse(resp.text.splitlines() if resp.ok else [])
-        except requests.RequestException:
+        except (requests.RequestException, Blocked):
             r.parse([])
         _robots[base] = r
     return _robots[base].can_fetch(settings.USER_AGENT, url)
@@ -73,6 +78,8 @@ def get(url: str, *, warmup: str | None = None, check_robots: bool = True, max_b
             if r.is_redirect:                      # follow redirects ourselves so each hop is SSRF-checked
                 url = requests.compat.urljoin(url, r.headers.get("location", ""))
                 _guard(url)
+                if check_robots and not _allowed(url):
+                    raise Blocked(f"robots.txt disallows {url}")
                 continue
             if r.status_code in (429, 503):
                 time.sleep(10 * (attempt + 1))

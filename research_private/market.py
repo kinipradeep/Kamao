@@ -331,7 +331,7 @@ def health(now: dt.datetime | None = None) -> list[dict]:
         when = r.started_at.isoformat()[:16].replace("T", " ")
         return f"last run {when} UTC: {r.rows} new" + (f"; {r.message}" if r.message else "") + ("" if r.ok else " (failed)")
     try:
-        from invplat.db import AgentRun, Company, Financial, Filing, News, Session as Pub
+        from invplat.db import AgentRun, Company, Financial, Filing, News, Session as Pub, Shareholding
         with Pub() as s:
             n_comp = s.scalar(select(func.count()).select_from(Company)) or 0
             add("Company list", n_comp, None, s.scalar(select(func.max(Company.fetched_at))), "NSE / BSE masters, 07:05 weekdays",
@@ -340,7 +340,8 @@ def health(now: dt.datetime | None = None) -> list[dict]:
             for name, model, col, what, agent in (
                     ("News headlines", News, News.published_at, "headline + link, every 10 min", "news"),
                     ("Exchange filings", Filing, Filing.fetched_at, "NSE announcements, every 15 min 08:00-22:00", "filings"),
-                    ("Financial results", Financial, Financial.fetched_at, "NSE results / XBRL, 07:40 and 21:40", "fundamentals")):
+                    ("Financial results", Financial, Financial.fetched_at, "NSE results / annual reports, every 15 min", "fundamentals"),
+                    ("Shareholding and pledges", Shareholding, Shareholding.fetched_at, "NSE shareholding patterns, every 15 min", "shareholding")):
                 c = [s.scalar(select(func.count()).select_from(model).where(col >= now - dt.timedelta(days=d)))
                      for d in (1, 7)]
                 why = agent_note(s, AgentRun, agent)

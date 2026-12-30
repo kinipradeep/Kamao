@@ -433,6 +433,9 @@ def fundamental_gate(symbols, fund: dict[str, dict], sectors: pd.Series, conf: d
                 bad.append("profit is lower than three years ago")
         else:
             miss.append("two years of profit")
+        if f.get("conflict"):                       # two sources disagree: neither counts until that's settled
+            out[s_] = ("no data", "sources disagree: " + str(f["conflict"]))
+            continue
         out[s_] = (("fail", "below the minimum: " + ", ".join(bad)) if bad
                    else ("no data", "missing: " + ", ".join(miss)) if miss else ("pass", "passes every minimum"))
     return out
@@ -444,8 +447,9 @@ def value_scores(close: pd.Series, fund: dict[str, dict], shares_cr: pd.Series |
     for s_ in close.index:
         f = (fund or {}).get(s_) or {}
         sh = None if shares_cr is None else shares_cr.get(s_)
-        if _have(f.get("net_profit_fy")) and _have(sh) and sh > 0 and close[s_] > 0:
-            ey[s_] = f["net_profit_fy"] / (sh * close[s_])
+        profit = f["net_profit_ttm"] if _have(f.get("net_profit_ttm")) else f.get("net_profit_fy")
+        if _have(profit) and _have(sh) and sh > 0 and close[s_] > 0:      # Kamao's own P/E, last twelve months
+            ey[s_] = profit / (sh * close[s_])
         elif _have(f.get("pe")) and f["pe"] != 0:
             ey[s_] = 1 / f["pe"]
     x = pd.Series(ey, dtype=float)
@@ -456,7 +460,8 @@ def value_scores(close: pd.Series, fund: dict[str, dict], shares_cr: pd.Series |
 
 
 def load_fundamentals(symbols: list[str], today: dt.date | None = None) -> dict[str, dict]:
-    """Exchange filings over the owner's Screener export / browser capture. Stale figures are dropped."""
+    """Exchange filings, then the companies' own sites, then an optional Screener export / browser capture.
+    Stale figures are dropped. pledged_pct: promoter shares pledged or encumbered, from a pattern under 200 days old."""
     from . import exchange_fundamentals
     from sqlalchemy import select as sql
     from .kite.store import BrowserCapture, Session
@@ -472,7 +477,36 @@ def load_fundamentals(symbols: list[str], today: dt.date | None = None) -> dict[
         fy = f.get("fy_end")
         if fy and (today - dt.date.fromisoformat(fy)).days <= 550:
             out.setdefault(sym, {}).update({k: v for k, v in f.items() if _have(v)})
+            out[sym]["fy_end"] = fy
+        if f.get("ttm_end") and (today - dt.date.fromisoformat(f["ttm_end"])).days > 200:
+            out.get(sym, {}).pop("net_profit_ttm", None)
+        for k in ("conflict", "sources", "results_date"):
+            if f.get(k):
+                out.setdefault(sym, {})[k] = f[k]
+    for sym, (q, pledged, src) in pledges(symbols, today).items():
+        out.setdefault(sym, {}).update(pledged_pct=pledged, pledge_date=q.isoformat(), pledge_source=src)
     return out
+
+
+def pledges(symbols: list[str], today: dt.date) -> dict[str, tuple[dt.date, float, str]]:
+    """{symbol: (quarter, % of promoters' shares encumbered, source)}: NSE's pattern, else the company's own if newer."""
+    from . import ir_reader
+    out: dict[str, tuple[dt.date, float, str]] = {}
+    for sym, f in ir_reader.holdings(symbols).items():
+        if _have(f.get("pledged")):
+            out[sym] = (dt.date.fromisoformat(f["quarter_end"]), float(f["pledged"]), "company site")
+    try:
+        from sqlalchemy import select as sql
+        from invplat.db import Company, Session as Pub, Shareholding
+        with Pub() as s:
+            for sym, q, pl in s.execute(sql(Company.nse_symbol, Shareholding.quarter_end, Shareholding.pledged)
+                                        .join(Company, Company.isin == Shareholding.isin)
+                                        .where(Company.nse_symbol.in_(list(symbols))).order_by(Shareholding.quarter_end)):
+                if pl is not None and (sym not in out or q >= out[sym][0]):
+                    out[sym] = (q, float(pl), "NSE")
+    except Exception as e:
+        log.info("shareholding unavailable: %s", e)
+    return {k: v for k, v in out.items() if (today - v[0]).days <= 200}
 
 
 def bucket_of(mcap_cr: float | None, liq_rank: int, conf: dict) -> str:
@@ -710,8 +744,9 @@ def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, 
     sectors = facts.industry.map(sector_of) if "industry" in facts else pd.Series(dtype=str)
     if fund is None:
         fund = load_fundamentals(list(C.columns), now.astimezone(IST).date())
+        facts = facts.drop(columns="pledged", errors="ignore")      # load_fundamentals has it, dated and checked
     fund = {k: dict(v) for k, v in (fund or {}).items()}
-    if "pledged" in facts:                              # a filed pledge figure wins over the export's
+    if "pledged" in facts:                              # given by the caller (tests, imports)
         for s_, v in pd.to_numeric(facts.pledged, errors="coerce").dropna().items():
             fund.setdefault(s_, {})["pledged_pct"] = float(v)
     q, guard = quality_scores(fund or {}, sectors)

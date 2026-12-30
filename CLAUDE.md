@@ -90,6 +90,13 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   over-stretched price, thin trading or narrow circuit band. The lab applies the same columns; daily and momentum lab
   passes from older rules don't unlock real money. The long-term list needs fundamentals that pass every minimum.
   Outcomes and backtests never assume a sell while a stock is locked, and a gap fills at the open, not at the stop.
+- Fundamentals (owner decision, 30 Dec 2026): Kamao collects them itself, with no dependence on a browser session.
+  Order: NSE feeds (`invplat/agents/fundamentals.py`, `shareholding.py`, polled every 15 min through `feeds.py`), then the
+  companies' own investor pages (`ir_reader.py`, private DB only, never on the members' site), then an optional export.
+  AI only copies figures; every one must be printed on its page, in the stated unit, and the accounts must add up, all
+  checked in code. PDF text is untrusted data. Unknown is never zero (pledge, borrowings). NSE wins; a disagreement over
+  2% blocks the stock. `coverage.py` measures completeness and raises warnings. New public tables the private app reads
+  need a grant in `deploy/install.sh` and `ops/readonly_role.sql`.
 - Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
   model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).

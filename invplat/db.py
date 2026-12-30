@@ -104,6 +104,18 @@ class Shareholding(Base, Sourced):
     __table_args__ = (UniqueConstraint("isin", "quarter_end"),)
 
 
+class FeedDoc(Base):
+    """Every file found through an exchange feed, and what became of it (ok / failed / unmatched)."""
+    __tablename__ = "feed_docs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    url: Mapped[str] = mapped_column(Text, unique=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    status: Mapped[str] = mapped_column(String(12), index=True)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(Text)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
 class Deal(Base, Sourced):
     __tablename__ = "deals"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
