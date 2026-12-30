@@ -33,7 +33,7 @@ from ..db import AgentRun, Company, Financial, Session
 log = logging.getLogger("fundamentals")
 FEEDS = {"results": "https://nsearchives.nseindia.com/content/RSS/Integrated_Filing_Financials.xml",
          "annual": "https://nsearchives.nseindia.in//content/RSS/Annual_Reports_XBRL.xml"}
-MAX_DOCS = 60                       # per run; the feeds are polled twice a day, so this keeps up politely
+MAX_DOCS = 60                       # per feed and run; the feeds are polled every 15 minutes
 MAX_BYTES = 15 * 1024 * 1024
 
 # XBRL local name -> our line item. First match wins when several names map to one item.
@@ -211,7 +211,8 @@ def _seen(urls: list[str]) -> set[str]:
 def run_feeds(feeds: dict | None = None, max_docs: int = MAX_DOCS) -> int:
     """Read NSE's results / annual-report XBRL feeds and store every new filing for companies we track."""
     from .digest import attachment_allowed
-    maps, n, docs, errors = _maps(), 0, 0, []
+    from .feeds import retry_queue, work
+    maps, n, errors = _maps(), 0, []
     for kind, url in (feeds or FEEDS).items():
         try:
             items = feed_items(fetch.get(url, max_bytes=5 * 1024 * 1024).content)
@@ -220,17 +221,10 @@ def run_feeds(feeds: dict | None = None, max_docs: int = MAX_DOCS) -> int:
             errors.append(f"{kind} feed: {type(e).__name__}: {e}"[:240])
             continue
         links = [i["link"] for i in items if attachment_allowed(i["link"]) and i["link"].lower().endswith(".xml")]
-        done = _seen(links)
-        for link in links:
-            if link in done or docs >= max_docs:
-                continue
-            docs += 1
-            try:
-                n += ingest(fetch.get(link, max_bytes=MAX_BYTES).content, link, maps)
-            except Exception as e:
-                log.warning("skipped %s: %s", link, e)
-                if len(errors) < 4:
-                    errors.append(f"{link.rsplit('/', 1)[-1]}: {type(e).__name__}: {e}"[:240])
+        done = _seen(links)                          # stored before the feed log existed
+        got, _ = work(kind, [x for x in links if x not in done] + retry_queue(kind),
+                      lambda xml, url: ingest(xml, url, maps), max_docs, errors)
+        n += got
     with Session() as s:
         s.add(AgentRun(agent="fundamentals", rows=n, ok=not errors or n > 0, message="; ".join(errors) or None))
         s.commit()

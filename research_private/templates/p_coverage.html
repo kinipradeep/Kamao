@@ -1,0 +1,23 @@
+{% extends "p_base.html" %}{% block body %}
+<div class="card"><h2>Data coverage</h2>
+<p class="muted">Kamao collects fundamentals by itself: NSE's results, annual-report and shareholding feeds every 15 minutes, day and night, and each company's own investor pages for past years and gaps. ROE, ROCE, debt, P/E and the rest are calculated here from those filings. A stock with anything missing can't enter the index or the long-term list.</p>
+{% if msg %}<p class="ok">{{ msg }}</p>{% endif %}
+{% for w in warn %}<p class="err">{{ w }}</p>{% endfor %}
+<div class="row"><div>Complete data<div class="big">{{ tot.complete }} of {{ tot.n }} ({{ tot.pct }}%)</div></div>
+<div>Pass every minimum<div class="big">{{ tot.pass }}</div></div>
+<div>Company sites read<div class="big">{{ tot.sites_ok }} of {{ tot.sites_read }}</div></div>
+<div>Agree with NSE<div class="big">{{ tot.agree_pct ~ '%' if tot.agree_pct is not none else '—' }}</div><span class="muted">{{ tot.compared }} figures compared</span></div></div>
+<p class="muted">Pilot target: at least 80% complete, and figures that match NSE's wherever both exist. Extend it with IR_COMPANIES in kamao.env.</p>
+<form method="post" action="/coverage/read"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn" {{ 'disabled' if job.running }}>{{ 'Reading company sites…' if job.running else 'Read company sites now' }}</button> <span class="muted">Up to {{ limit }} companies and {{ docs }} documents a day, a few minutes per company; uses your AI key. It also runs by itself every night at 22:30.</span></form>
+{% if job.note %}<p class="muted">{{ job.note }}</p>{% endif %}</div>
+<div class="card"><h3>NSE feeds</h3><table><tr><th>Feed</th><th>Last check</th><th>Filings read</th><th>Unreadable</th><th>Status</th></tr>
+{% for f in feeds %}<tr><td>{{ f.feed }}</td><td>{{ f.last or 'never' }}</td><td>{{ f.read }}</td><td>{{ f.failed }}</td><td class="{{ 'pos' if f.ok else 'neg' }}">{{ 'working' if f.ok else 'problem' }}{% if f.note %}<br><span class="muted">{{ f.note }}</span>{% endif %}</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>Stock by stock</h3><p><a class="btn {{ 'ghost' if only else '' }}" href="/coverage">All {{ tot.n }}</a> <a class="btn {{ '' if only else 'ghost' }}" href="/coverage?only=1">Needs attention</a></p>
+<div style="overflow-x:auto"><table><tr><th>Stock</th><th>Check</th><th>ROE</th><th>ROCE</th><th>D/E</th><th>Pledge</th><th>P/E</th><th>Year</th><th>Results</th><th>Shareholding</th><th>From</th><th style="text-align:left">Company site</th></tr>
+{% for r in rows %}<tr><td><b>{{ r.symbol }}</b></td><td class="{{ 'pos' if r.status == 'pass' else 'neg' }}">{{ r.status }}{% if r.status != 'pass' %}<br><span class="muted">{{ r.why }}</span>{% endif %}{% if r.late %}<br><span class="muted">overdue: {{ r.late|join(', ') }}</span>{% endif %}</td>
+{% for v in (r.roe, r.roce, r.de, r.pledge, r.pe) %}<td>{{ v if v is not none else '—' }}</td>{% endfor %}
+<td>{{ r.fy or '—' }}</td><td>{{ r.results or '—' }}</td><td>{{ r.pledge_date or '—' }}</td><td>{{ r.sources or '—' }}</td>
+<td style="text-align:left">{% if r.site %}<a href="{{ r.site }}" rel="noopener noreferrer" target="_blank">{{ r.site|replace('https://www.', '')|replace('https://', '') }}</a>{% endif %} <span class="muted">{{ r.site_status or 'not read yet' }}{% if r.site_note %}: {{ r.site_note }}{% endif %}</span>
+{% for k, d in r.docs.items() %}<br><a href="{{ d.url }}" rel="noopener noreferrer" target="_blank">{{ k }} {{ d.period or '' }}</a> <span class="{{ 'muted' if d.status == 'ok' else 'neg' }}">{{ d.status }}{% if d.note %}: {{ d.note }}{% endif %}</span>{% endfor %}
+<details><summary class="muted">Set the address</summary><form method="post" action="/coverage/site"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="symbol" value="{{ r.symbol }}"><input name="url" placeholder="https://www.company.com/investors" required><button class="btn ghost">Save</button></form></details></td></tr>
+{% else %}<tr><td colspan="12" class="muted">Nothing here{{ ' needs attention' if only else ' yet: run a scan first so Kamao knows which stocks to follow' }}.</td></tr>{% endfor %}</table></div></div>{% endblock %}

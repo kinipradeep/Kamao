@@ -274,6 +274,19 @@ def schedule():
         except Exception:
             logging.exception("index backtest failed")
 
+    def ir_job():
+        """Nightly: read the investor pages of the next companies that are due, then record the day's coverage."""
+        from .. import coverage, ir_reader
+        try:
+            logging.info("company sites: %s", ir_reader.run(limit=12))
+        except Exception:
+            logging.exception("company-site run failed")
+        try:
+            logging.info("coverage: %s", coverage.snapshot())
+        except Exception:
+            logging.exception("coverage snapshot failed")
+
+    sch.add_job(ir_job, "cron", hour=22, minute=30, max_instances=1, coalesce=True)
     sch.add_job(index_job, "cron", day_of_week="mon-fri", hour=16, minute=30)
     sch.add_job(index_orders_job, "cron", day_of_week="mon-fri", hour="9-15", minute="*", max_instances=1, coalesce=True)
     sch.add_job(index_weekly, "cron", day_of_week="sat", hour=8, minute=10)
@@ -347,6 +360,9 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="only count what would be deleted")
     p = sub.add_parser("autopilot", help="run one Autopilot pass now (exits, limits, entries)")
     p.add_argument("--status", action="store_true", help="only print the P&L summary")
+    p = sub.add_parser("ir", help="read companies' own investor pages for fundamentals")
+    p.add_argument("symbols", nargs="*")
+    p.add_argument("--limit", type=int, default=12)
     sub.add_parser("lab", help="backtest the Autopilot strategies after charges and record pass/fail")
     p = sub.add_parser("market", help="market context (indices, VIX, sectors, commodities, USDINR): sync | status")
     p.add_argument("action", choices=["sync", "status"])
@@ -428,6 +444,12 @@ def main(argv=None):
             m = sm[mode]
             print(f"{mode}: {m['trades']} closed trades, P&L Rs {m['pnl']:,.0f} (today {m['today']:,.0f}), "
                   f"{len(m['open'])} open, capital Rs {m['capital']:,.0f}")
+    elif a.cmd == "ir":
+        from .. import coverage, ir_reader
+        out = ir_reader.run([x.upper() for x in a.symbols] or None, limit=a.limit)
+        print(out.get("note") or "\n".join(f"{x['symbol']:14} {x['status']:16} {x['docs']} document(s)" for x in out["read"]))
+        t = coverage.snapshot()
+        print(f"Complete data: {t['complete']} of {t['n']} ({t['pct']}%); agrees with NSE: {t['agree_pct']}% of {t['compared']} figures")
     elif a.cmd == "lab":
         from ..lab import run as lab_run
         try:

@@ -11,6 +11,9 @@ Per symbol (consolidated figures when the company files them, else standalone):
   q_sales_yoy, q_profit_yoy              latest quarter vs the same quarter a year earlier (%), when both are filed
   net_profit_fy      latest full year (₹ crore); profit_years / loss_years: years filed / with a loss, of the last two
   results_date       period end of the latest quarter (for staleness)
+  net_profit_ttm     profit of the last four quarters (or full year + this year's months - the same months last year)
+  conflict           NSE's filing and the company's own document disagree by more than 2%: don't trust either yet
+NSE's filings come first; periods they lack are filled from the company's own site (ir_reader.py, checked figures).
 These merge into the same scorecard as the browser-capture ratios (review.fundamental_from_capture).
 """
 from __future__ import annotations
@@ -32,7 +35,9 @@ def _div(a, b):
 
 def ratios(rows: list[tuple]) -> dict:
     """rows: (period_end, period_type, consolidated, line_item, value) for one company."""
-    cons = any(r[2] for r in rows)
+    newest = {c: max((r[0] for r in rows if r[2] == c and r[1] == "FY"), default=dt.date.min) for c in (True, False)}
+    cons = any(r[2] for r in rows) and (newest[True] == dt.date.min or newest[True] >= newest[False])
+    # (an old group report never hides a newer standalone one; no group report at all: wait for it, don't mix the two)
     data: dict = defaultdict(dict)
     for end, ptype, c, item, v in rows:
         if c == cons:
@@ -44,12 +49,13 @@ def ratios(rows: list[tuple]) -> dict:
         prev = data[("FY", fy[-2])] if len(fy) > 1 else {}
         eq = cur.get("total_equity")
         avg_eq = (eq + prev["total_equity"]) / 2 if eq and prev.get("total_equity") else eq
+        no_debt_line = bool(cur.get("borrowings_unknown"))   # read from a PDF, but the borrowings weren't found
         debt = (cur.get("borrowings_noncurrent") or 0) + (cur.get("borrowings_current") or 0)
         np_ = cur.get("net_profit_owners", cur.get("net_profit"))
         out["roe"] = _div(np_, avg_eq) * 100 if _div(np_, avg_eq) is not None and avg_eq > 0 else None
-        if cur.get("pbt") is not None and eq:
+        if cur.get("pbt") is not None and eq and not no_debt_line:
             out["roce"] = (cur["pbt"] + (cur.get("interest") or 0)) / (eq + debt) * 100 if eq + debt > 0 else None
-        out["debt_to_equity"] = _div(debt, eq) if eq and eq > 0 else None
+        out["debt_to_equity"] = _div(debt, eq) if eq and eq > 0 and not no_debt_line else None
         out["cfo_to_profit"] = _div(cur.get("cfo"), np_) if np_ and np_ > 0 else None
         out["current_ratio"] = _div(cur.get("current_assets"), cur.get("current_liabilities"))
         out["sales_growth_1y"] = _pct(cur.get("sales"), prev.get("sales"))
@@ -67,12 +73,76 @@ def ratios(rows: list[tuple]) -> dict:
             out["q_sales_yoy"] = _pct(data[("Q", last)].get("sales"), data[("Q", year_ago)].get("sales"))
             out["q_profit_yoy"] = _pct(data[("Q", last)].get("net_profit"), data[("Q", year_ago)].get("net_profit"))
         out["results_date"] = last.isoformat()
+    out["net_profit_ttm"], ttm_end = ttm_profit(data)
+    if ttm_end:
+        out["ttm_end"] = ttm_end.isoformat()
     out["consolidated"] = cons
     return {k: (round(v, 2) if isinstance(v, float) else v) for k, v in out.items() if v is not None}
 
 
+def _profit(d: dict):
+    return d.get("net_profit_owners", d.get("net_profit"))
+
+
+def ttm_profit(data: dict) -> tuple[float | None, dt.date | None]:
+    """(profit of the latest twelve months, their end). Only from periods that really join up."""
+    got = {k: _profit(v) for k, v in data.items() if _profit(v) is not None}
+    best: tuple[float | None, dt.date | None] = (None, None)
+    qs = sorted((e for t, e in got if t == "Q"), reverse=True)
+    if len(qs) >= 4 and all(80 <= (a - b).days <= 100 for a, b in zip(qs[:3], qs[1:4])):
+        best = (sum(got[("Q", e)] for e in qs[:4]), qs[0])
+    for fy in sorted((e for t, e in got if t == "FY"), reverse=True)[:1]:
+        if best[1] is None or fy > best[1]:
+            best = (got[("FY", fy)], fy)
+        for typ, months in (("9M", 9), ("H", 6), ("Q", 3)):
+            end = next((e for t, e in got if t == typ and abs((e - fy).days - months * 30.4) <= 6), None)
+            prev = end and next((e for t, e in got if t == typ and abs((end - e).days - 365) <= 2), None)
+            if end and prev and end > best[1]:
+                best = (got[("FY", fy)] + got[(typ, end)] - got[(typ, prev)], end)
+    return best
+
+
+COMPARE = ("sales", "net_profit", "total_equity", "total_assets")
+
+
+def reconcile(nse: list[tuple], own: list[tuple]) -> tuple[list[tuple], str | None, int, int]:
+    """(NSE rows plus the periods NSE lacks from the company's site, disagreement, figures compared, figures agreeing)."""
+    have = {(e, t, c, i): v for e, t, c, i, v in nse if v is not None}
+    periods = {(e, t, c) for e, t, c, *_ in nse}
+    bad, n, ok = None, 0, 0
+    for e, t, c, i, v in own:
+        if i in COMPARE and v is not None and (x := have.get((e, t, c, i))) is not None:
+            n += 1
+            if abs(x - v) <= max(0.02 * max(abs(x), abs(v)), 1.0):
+                ok += 1
+            elif bad is None:
+                bad = f"{i.replace('_', ' ')} for {t} {e:%b %Y}: NSE says ₹{x:,.0f} cr, the company's document ₹{v:,.0f} cr"
+    # a period NSE only partly covers (results without a cash flow, say) gets just the missing items
+    extra = [r for r in own if (r[0], r[1], r[2], r[3]) not in have
+             and not (r[3] == "borrowings_unknown" and (r[0], r[1], r[2]) in periods)]
+    return nse + extra, bad, n, ok
+
+
 def for_symbols(symbols, since_years: int = 3) -> dict[str, dict]:
-    """{symbol: ratios} for the symbols that have exchange filings stored."""
+    """{symbol: ratios} from the exchange filings, filled in from the companies' own sites."""
+    from . import ir_reader
+    symbols = list(symbols)
+    by = _exchange_rows(symbols, since_years)
+    own = ir_reader.rows(symbols)
+    out = {}
+    for sym in set(by) | set(own):
+        nse = by.get(sym, [])
+        merged, conflict, n, ok = reconcile(nse, own.get(sym, []))
+        out[sym] = ratios(merged)
+        if conflict:
+            out[sym]["conflict"] = conflict
+        out[sym]["sources"] = " + ".join(x for x, y in (("NSE", nse), ("company site", own.get(sym))) if y)
+        if n:
+            out[sym]["compared"], out[sym]["agreed"] = n, ok
+    return out
+
+
+def _exchange_rows(symbols, since_years: int) -> dict[str, list]:
     try:
         from invplat.db import Company, Financial, Session as PubSession
         since = dt.date.today() - dt.timedelta(days=365 * since_years + 30)
@@ -88,4 +158,4 @@ def for_symbols(symbols, since_years: int = 3) -> dict[str, dict]:
     for sym, end, ptype, cons, item, v in got:
         if v is not None:
             by[sym].append((end, ptype, cons, item, v))
-    return {sym: ratios(rows) for sym, rows in by.items()}
+    return dict(by)

@@ -235,6 +235,34 @@ class BrowserCapture(Base):
     __table_args__ = (UniqueConstraint("captured_on", "source", "symbol"),)
 
 
+class CompanySite(Base):
+    """A company's own website, found from its filings (or typed in by the owner), and how reading it went."""
+    __tablename__ = "company_sites"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), unique=True)
+    website: Mapped[str | None] = mapped_column(String(300))
+    cin: Mapped[str | None] = mapped_column(String(21))
+    status: Mapped[str | None] = mapped_column(String(24))
+    note: Mapped[str | None] = mapped_column(String(300))
+    checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IrDocument(Base):
+    """One PDF from a company's site and the figures that passed the checks (Rs crore). Private research only."""
+    __tablename__ = "ir_documents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    url: Mapped[str] = mapped_column(String(1000), unique=True)
+    period_end: Mapped[dt.date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(12))
+    figures: Mapped[dict] = mapped_column(JSON, default=dict)
+    note: Mapped[str | None] = mapped_column(String(600))
+    model: Mapped[str | None] = mapped_column(String(80))
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class TradeIdea(Base):
     """A bot proposal. The admin decides whether and how much to trade; skipped ideas are still
     scored (counterfactually) so the bot learns from everything it proposed."""

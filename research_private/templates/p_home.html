@@ -1,4 +1,5 @@
 {% extends "p_base.html" %}{% block body %}
+{% if data_warn %}<div class="card"><p class="err"><b>Fundamentals data:</b> {{ data_warn|join("; ") }}. <a href="/coverage">Data coverage</a></p></div>{% endif %}
 <div class="card">{% if st.no_account %}<p class="warn">No Zerodha account is linked to you yet. {% if me.role == 'admin' %}Link it under <a href="/admin">Family &amp; limits</a>.{% else %}Ask the admin to link it.{% endif %}</p>
 {% elif st.logged_in %}<p class="ok">Zerodha connected as <b>{{ st.user_id }}</b> until {{ st.expires_at }}.</p>
 <form method="post" action="/sync" style="display:inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost">Refresh my portfolio</button></form>

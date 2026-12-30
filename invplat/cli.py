@@ -8,6 +8,7 @@
   python -m invplat.cli digest
   python -m invplat.cli xbrl                 # fundamentals from data/inbox/xbrl
   python -m invplat.cli fundamentals         # new results / annual-report XBRL from NSE's feeds (+ inbox)
+  python -m invplat.cli shareholding         # promoter holding and pledges from NSE's feed
   python -m invplat.cli schedule             # run everything on a timetable (worker container)
   python -m invplat.cli invite you@example.com --admin  # one-time invitation link (members: drop --admin)
   python -m invplat.cli users                         # who has an account, role, authenticator, last sign-in
@@ -25,7 +26,7 @@ import os
 import sys
 from . import security as sec, settings
 from .db import Consent, Session, User, init_db
-from .agents import company_master, digest, filings, flows, fundamentals, housekeeping, news
+from .agents import company_master, digest, filings, flows, fundamentals, housekeeping, news, shareholding
 
 log = logging.getLogger("invplat")
 
@@ -47,7 +48,9 @@ def schedule():
     sch.add_job(safe, "cron", args=[digest.run], minute="7,37", hour="9-23")
     sch.add_job(safe, "cron", args=[flows.run], day_of_week="mon-fri", hour=18, minute=30)
     sch.add_job(safe, "cron", args=[fundamentals.run_inbox], hour=23, minute=15)
-    sch.add_job(safe, "cron", args=[fundamentals.run_feeds], hour="7,21", minute=40)      # NSE results / AR XBRL feeds
+    sch.add_job(safe, "cron", args=[fundamentals.run_feeds], minute="3-59/15", max_instances=1, coalesce=True)
+    sch.add_job(safe, "cron", args=[shareholding.run], minute="8-59/15", max_instances=1, coalesce=True)   # day and night:
+    # the feeds hold only the newest filings, and companies file until midnight
     sch.add_job(safe, "cron", args=[housekeeping.run], day_of_week="sun", hour=3, minute=10)   # old data clean-up
     log.info("scheduler started")
     sch.start()
@@ -89,7 +92,7 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="invplat")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for c in ("init", "companies", "news", "flows", "digest", "xbrl", "fundamentals", "schedule"):
+    for c in ("init", "companies", "news", "flows", "digest", "xbrl", "fundamentals", "shareholding", "schedule"):
         sub.add_parser(c)
     p = sub.add_parser("filings"); p.add_argument("--days", type=int, default=1)
     p = sub.add_parser("create-admin"); p.add_argument("email"); p.add_argument("--name", default="")
@@ -116,6 +119,7 @@ def main(argv=None):
         case "digest": safe(digest.run)
         case "xbrl": safe(fundamentals.run_inbox)
         case "fundamentals": safe(fundamentals.run)
+        case "shareholding": safe(shareholding.run)
         case "schedule": schedule()
         case "create-admin":
             pw = sys.stdin.readline().strip() if a.password_stdin else os.environ.pop("KAMAO_ADMIN_PASSWORD", "")

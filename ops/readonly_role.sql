@@ -3,5 +3,6 @@
 CREATE ROLE kamao_ro LOGIN PASSWORD 'CHANGE_ME';
 GRANT CONNECT ON DATABASE invplat TO kamao_ro;
 GRANT USAGE ON SCHEMA public TO kamao_ro;
-GRANT SELECT ON companies, filings, events, news, summaries, people, board_roles, financials TO kamao_ro;
+GRANT SELECT ON companies, filings, events, news, summaries, people, board_roles, financials, shareholding,
+  agent_runs, feed_docs TO kamao_ro;
 -- deliberately NOT granted: users, consents, watchlist, auth_attempts (public users' personal data)
