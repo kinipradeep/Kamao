@@ -14,7 +14,7 @@ Pipeline (python -m research_private.kite recommend, or "Run now" on the Recomme
      A stock that fails the safety check (safety.py: recent circuit locks, crashes, thin trading, over-stretched)
      is left out before scoring, whatever list or scan it came from. The long list takes only stocks whose
      fundamentals are complete and pass every minimum (kindex.fundamental_gate); the short list drops stocks with a
-     known severe weakness. A setup whose own backtest failed costs 15 points and is labelled.
+     known severe weakness. A possible trap (crowding.py, 50+) is left out too, and 25+ is a warning. A setup whose own backtest failed costs 15 points and is labelled.
   4. plan        short: stop under the 10-day swing low or 1.5 ATR (max 8% risk), target 2R
                  long:  stop under the 150-day average or 3 ATR (max 20% risk), target 3R or the
                         52-week high, whichever is further
@@ -297,7 +297,8 @@ def failed_setups() -> set[str]:
     try:
         from . import lab
         got = lab.latest()
-        return {k for k, name in LAB_OF.items() if name in got and not got[name].passed}
+        return {k for k, name in LAB_OF.items() if name in got
+                and not (got[name].metrics or {}).get("basic", got[name].passed)}
     except Exception as e:
         log.info("lab results unavailable: %s", e)
         return set()
@@ -419,6 +420,12 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
     if blocked:
         log.info("left out as unsafe: %s", "; ".join(f"{k} ({v[0]})" for k, v in sorted(blocked.items())))
         table = table[~table.symbol.isin(blocked)]
+    from . import crowding
+    traps = crowding.check(table.symbol.tolist(), today, prices) if not table.empty else {}
+    if trapped := {sym: [f"possible trap ({t.score}/100)", *t.why] for sym, t in traps.items() if t.blocked}:
+        log.info("left out as possible traps: %s", ", ".join(sorted(trapped)))
+        blocked |= trapped
+        table = table[~table.symbol.isin(trapped)]
     if table.empty:
         save(today, {"short": [], "long": []})
         return {"as_of": str(today), "scanned": len(prices), "candidates": 0, "short": [], "long": [], "blocked": blocked}
@@ -431,6 +438,7 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
     gate = fundamentals_gate(table.symbol.tolist(), today)
     out = build(table, fc, sentiment_map(), upcoming_events(), governance_flags(), bot.arm_weights(),
                 equity, risk_pct, max_value, held, top_n, gate, failed_setups())
+    note_traps(out, traps)
     if use_llm:
         ai_review(out, today)
     if fc is not None and not fc.empty:
@@ -440,6 +448,16 @@ def run(use_llm: bool = True, sync: bool = True, use_forecast: bool = True, top_
     return {"as_of": str(today), "scanned": len(prices), "candidates": len(table), "blocked": blocked,
             "fund_pass": sum(g[0] == "pass" for g in gate.values()),
             "short": [r["symbol"] for r in out["short"]], "long": [r["symbol"] for r in out["long"]]}
+
+
+def note_traps(out: dict, traps: dict) -> None:
+    """Every pick keeps its trap score (so the score can be tested on results later); a high one is a warning."""
+    from .crowding import WARN
+    for r in (r for recs in out.values() for r in recs):
+        if t := traps.get(r["symbol"]):
+            r["facts"] = {**(r.get("facts") or {}), "trap": t.score}
+            if t.score >= WARN:
+                r["flags"] = [*(r.get("flags") or []), f"crowding {t.score}/100: " + "; ".join(t.why)]
 
 
 def providers() -> list:

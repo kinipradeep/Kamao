@@ -411,6 +411,13 @@ class LabResult(Base):
     note: Mapped[str | None] = mapped_column(Text)
 
 
+class StrategyTrial(Base):
+    """Every distinct strategy ever backtested. Never purged: the more were tried, the higher the bar (luck.py)."""
+    __tablename__ = "strategy_trials"
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    first_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class Screen(Base):
     """A screener built in the app (Chartink-style conditions on daily indicators)."""
     __tablename__ = "screens"

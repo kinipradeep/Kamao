@@ -86,7 +86,7 @@ def propose(payload: dict, prices: dict[str, pd.DataFrame], equity: float = 0.0,
     weights = arm_weights()
     views = payload.get("llm_views", {})
     llm_up = {pid: {v["symbol"]: v.get("p_up_20d") for v in rows} for pid, rows in views.items()}
-    from . import safety
+    from . import crowding, safety
     cands = []
     for p in payload["predictions"]:
         sym, p20 = p["symbol"], p.get("p_up_20d_blend") or p.get("p_up_20d")
@@ -97,6 +97,9 @@ def propose(payload: dict, prices: dict[str, pd.DataFrame], equity: float = 0.0,
         why = safety.problems(prices[sym])
         if why:
             log.info("idea %s left out: %s", sym, why[0])
+            continue
+        if trap := crowding.blocked([sym], prices=prices):
+            log.info("idea %s left out: %s", sym, trap[sym][0])
             continue
         arms = ["quant"]
         for pid, m in llm_up.items():

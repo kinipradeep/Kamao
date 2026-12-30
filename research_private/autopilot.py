@@ -599,6 +599,14 @@ def _enter(mode, st, c: Candidate, now, quotes, kite, rf, live_ok) -> dict | Non
     qty = size(st, mode, cand, rf)
     if qty < 1:
         return None
+    from . import riskdesk
+    held = [(p.symbol, p.entry * p.qty * (-1 if _short(p) else 1)) for p in open_]
+    fits, why = riskdesk.pot_qty(held, c.symbol, c.side, qty, entry, st.pot, st.daily_loss_pct, mode in LIVE)
+    if fits < qty:
+        log.info("%s %s: risk desk cut %d to %d shares (%s)", mode, c.symbol, qty, fits, why)
+        qty = fits
+    if qty < 1:
+        return {"mode": mode, "symbol": c.symbol, "refused": f"risk desk: {why}"[:200]}
     product = "MIS" if c.style in ("intraday", SHORT) else "CNC"
     exit_by = today if product == "MIS" else _add_trading_days(today, 1 if c.style == "btst" else
                                                                       (31 if c.style == "momentum" else max(c.hold_days, 1)))
@@ -850,8 +858,13 @@ def _momentum(st, today, frames, rf, quotes, kite, report) -> list[Candidate]:
     if rf < 1.0:
         report["notes"].append("momentum: no new buys while the market regime is weak")
         return []
+    from . import crowding
+    traps = crowding.blocked(buy, today, frames)
     out = []
     for sym in buy:
+        if sym in traps:
+            report["notes"].append(f"momentum: {sym} left out, {traps[sym][0]}")
+            continue
         d = frames.get(sym)
         if d is None or not len(d):
             continue

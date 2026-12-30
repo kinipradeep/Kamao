@@ -106,7 +106,7 @@ def test_autopilot_takes_late_picks_while_fresh_and_needs_the_slots_lab_for_real
     assert not [e for e in ap.cycle(now=ap_at(12, 50), quotes={"APNOON": 100.0})["entries"] if e["symbol"] == "APNOON"]
     ap.update(live_on=True)
     with Session() as s:
-        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={}))   # the open slot only
+        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={"judge": "luck-1"}))   # the open slot only
         s.commit()
     k = FakeKite()
     k.ltps = {"APNOON": 100.0}
@@ -114,7 +114,7 @@ def test_autopilot_takes_late_picks_while_fresh_and_needs_the_slots_lab_for_real
     modes = {e["mode"] for e in r["entries"] if e["symbol"] == "APNOON"}
     assert modes == {"paper"} and not k.orders                             # midday slot hasn't passed the lab
     with Session() as s:
-        s.add(LabResult(strategy=lab.late_name("midday"), style="intraday", passed=True, metrics={}))
+        s.add(LabResult(strategy=lab.late_name("midday"), style="intraday", passed=True, metrics={"judge": "luck-1"}))
         s.query(AutoPosition).delete()
         s.commit()
     r = ap.cycle(now=ap_at(12, 21), kite=k, quotes={"APNOON": 100.0})

@@ -228,7 +228,7 @@ def at(h, m, day=14):
 def test_basket_is_planned_in_blocks_and_worked_through_the_day(fresh, monkeypatch):
     from research_private.kite.store import DhanAccount, IndexExec, IndexHolding, Session
     aid = _dhan_account(monkeypatch)
-    kindex.update(capital=200000.0, settings={"live_buys": True})
+    kindex.update(capital=200000.0, settings={"live_buys": True, "risk_desk": False})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0}, fill=False)
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
     assert not pv["problems"] and pv["token"] and pv["day"] == dt.date(2026, 12, 14) and pv["times"][0] == "09:45"
@@ -265,7 +265,7 @@ def test_basket_is_planned_in_blocks_and_worked_through_the_day(fresh, monkeypat
 def test_basket_confirmed_after_the_close_runs_next_trading_day_and_can_be_refused(fresh, monkeypatch):
     from research_private.kite.store import DhanAccount, Session
     _dhan_account(monkeypatch)
-    kindex.update(settings={"live_buys": True})
+    kindex.update(settings={"live_buys": True, "risk_desk": False})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(18, 0, day=11))         # Friday evening
     assert pv["day"] == dt.date(2026, 12, 14) and pv["times"] == kindex.DEFAULTS["block_times"]
@@ -344,7 +344,7 @@ def test_executor_reports_why_nothing_was_placed(fresh, monkeypatch, tmp_path):
     from research_private.kite.store import DhanAccount, OrderAudit, Session
     monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
     aid = _dhan_account(monkeypatch)
-    kindex.update(capital=200000.0, settings={"live_buys": True})
+    kindex.update(capital=200000.0, settings={"live_buys": True, "risk_desk": False})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0})
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
     kindex.confirm_basket(4242, pv["token"], dhan_client=k)
@@ -582,7 +582,7 @@ def test_switching_buys_off_stops_a_confirmed_plan(fresh, monkeypatch, tmp_path)
     from research_private.kite.store import IndexExec, Session
     monkeypatch.setattr(ks, "PRIVATE_DIR", tmp_path)
     aid = _dhan_account(monkeypatch)
-    kindex.update(settings={"live_buys": True})
+    kindex.update(settings={"live_buys": True, "risk_desk": False})
     k = FakeDhan({"AAA": 500.0, "BBB": 200.0}, fill=False)
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
     kindex.confirm_basket(4242, pv["token"], dhan_client=k)
@@ -598,7 +598,7 @@ def test_switching_buys_off_stops_a_confirmed_plan(fresh, monkeypatch, tmp_path)
 def test_fallen_stock_is_not_topped_up(fresh, monkeypatch):
     _dhan_account(monkeypatch)
     _hold(AAA=(240, 500.0))
-    kindex.update(capital=200000.0, settings={"live_buys": True})
+    kindex.update(capital=200000.0, settings={"live_buys": True, "risk_desk": False})
     k = FakeDhan({"AAA": 300.0, "BBB": 200.0}, held={"AAA": 240})
     pv = kindex.preview_basket(4242, dhan_client=k, now=at(9, 0))
     assert {o["symbol"] for o in pv["orders"] + pv["skipped"]} == {"BBB"}

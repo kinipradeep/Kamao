@@ -26,6 +26,9 @@ Weights: proportional to the score, each between 1.5% and 6% (micro caps at most
 the caps leave over stays in cash.
 Market filter (momentum-crash protection): when NIFTY 50 is below its 200-day average and down over 6 months,
 only 70% is invested and the rest stays in cash.
+Risk desk (riskdesk.py): weights are cut, never raised, until a bad day costs at most 3%, stocks that move together add
+up to at most 25%, the three largest locked at their lower circuits would cost at most 8%, and each can be sold in a day.
+A possible trap (crowding.py, 50+ of 100) can't enter; one already held stays, with a warning.
 Trading band: a stock that stays in is only resized when its weight is more than 1 point off target (fewer,
 larger orders; small drifts aren't worth the charges).
 Daily (owner decision, Dec 2026): every stock is scored after each close; exit rules and profit booking run daily,
@@ -75,6 +78,7 @@ DEFAULTS = {
     "block_value": 15000.0,  # about this many rupees per block (1-4 blocks per stock)
     "buy_cap": 0.015,        # never pay more than 1.5% above the price at confirmation
     "sell_floor": 0.015,     # profit-booking / rebalance sells never below 1.5% under it (exits have no floor)
+    "risk_desk": True, "risk_bad_day": 0.03,    # riskdesk.py: a bad day (worst 1 in 40) may cost at most 3% of the index
     "min_vol": 0.12,         # a stock moving less than 12% a year is a fund-like instrument, not a company
 }
 RULES = "fundamentals-1"
@@ -775,12 +779,21 @@ def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, 
     crash, check = crash_exits(C, len(C) - 1, current, entry, conf, circuit_closes(C, lows))
     allowed = {s_ for s_, g in gate.items() if g[0] == "pass"} if conf["fund_gate"] else None
     failed = {s_: gate[s_][1] for s_ in current if gate[s_][0] == "fail"} if conf["fund_gate"] else {}
+    from . import crowding, riskdesk
+    near = t[t.index.isin(allowed)] if allowed is not None else t
+    near = list(near.nlargest(4 * n, "score").index)
+    traps = crowding.check(list(dict.fromkeys([*near, *current])), now.astimezone(IST).date())
+    for s_ in current:
+        if traps[s_].score >= crowding.WARN:
+            check[s_] = "; ".join(x for x in (check.get(s_), f"crowding {traps[s_].score}/100: " + ", ".join(traps[s_].why)) if x)
+    trapped = {s_ for s_, x in traps.items() if x.blocked}
     picked, why = select(t, current, n, conf, "weekly" if daily else "monthly", blocked, allowed, crash,
-                         recent_crashes(now, conf["ban_days"]), failed,
+                         recent_crashes(now, conf["ban_days"]) | trapped, failed,
                          {s_ for s_ in current if conf["fund_gate"] and gate[s_][0] == "no data"})
     cur_w = current_weights if current_weights is not None else paper_weights(t.close.to_dict())
     more = lambda s_: {"entry": entry.get(s_), "gate": gate.get(s_), "alert": check.get(s_)}
     bench = bench_series() if bench is None else bench
+    risk: list[str] = []
     if not daily:
         save_scores(t, picked, C.index[-1].date(), allowed)
         inv = market_invested(bench, C.index[-1], conf)
@@ -788,6 +801,12 @@ def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, 
         for s_ in w.index:                              # kept without full fundamentals: may shrink, never grow
             if conf["fund_gate"] and gate[s_][0] != "pass":
                 w[s_] = min(w[s_], cur_w.get(s_, prev[s_]["weight"]))
+        if conf["risk_desk"] and len(w):
+            m = riskdesk.build(C, V, w.index)
+            stay = pd.Series({s_: w[s_] for s_ in w.index if s_ in prev and s_ in m.unknown}, dtype=float)
+            w, risk = riskdesk.limit(w, m, riskdesk.index_limits(conf), st["capital"], stay)
+            w = w[w > 1e-4]
+            why["added"] = {s_: x for s_, x in why["added"].items() if s_ in w.index}
         members = [_member(s_, t.loc[s_], w[s_], facts, fund, why["added"].get(s_, "kept"), **more(s_))
                    for s_ in w.sort_values(ascending=False).index]
         trims = {}
@@ -802,6 +821,13 @@ def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, 
             return None
         free = sum(prev[s_]["weight"] for s_ in why["removed"] if s_ in prev)
         wn = weights(t, new, conf, free)
+        if conf["risk_desk"] and len(wn):
+            stay = pd.Series({s_: trims[s_][0] if s_ in trims else target[s_] for s_ in kept}, dtype=float)
+            both = pd.concat([stay, wn])
+            both, risk = riskdesk.limit(both, riskdesk.build(C, V, both.index), riskdesk.index_limits(conf), st["capital"], stay)
+            wn = both[list(wn.index)]
+            wn = wn[wn > 1e-4]
+            why["added"] = {s_: x for s_, x in why["added"].items() if s_ in wn.index}
         members = []
         for s_ in kept:
             tw, reason = trims.get(s_, (target[s_], "kept"))
@@ -813,7 +839,7 @@ def propose(kind: str = "monthly", now: dt.datetime | None = None, prices=None, 
     with Session() as s:
         row = IndexRebalance(made_at=now, asof=C.index[-1].date(), kind="daily" if daily else kind, members=members,
                              changes={"added": why["added"], "removed": why["removed"],
-                                      "booked": {k: v[1] for k, v in trims.items()}},
+                                      "booked": {k: v[1] for k, v in trims.items()}, "risk": risk},
                              sectors=sector_table, invested=round(float(sum(m["weight"] for m in members)), 4))
         s.add(row)
         s.commit()
@@ -944,12 +970,22 @@ def backtest(C: pd.DataFrame, V: pd.DataFrame, bench: pd.Series, sectors: pd.Ser
         conf.update(w_sector=0.0, avoid_sectors=0)
     if variant == "no_filter":
         conf.update(market_filter=False)
+    if variant == "no_risk_desk":
+        conf.update(risk_desk=False)
     if variant == "no_profit_booking":
         conf.update(profit_over=1e9, stretch=1e9)
     crash_on = variant != "no_crash_exits"
     if not crash_on:
         conf.update(entry_stretch=1e9, entry_peak=1.0)
     f = Factors(C, V)
+    from . import riskdesk
+
+    def desk(w: dict, stay: dict | None, i: int) -> dict:
+        if not conf["risk_desk"] or not w:
+            return w
+        m = riskdesk.build(C.iloc[max(0, i - riskdesk.WINDOW):i + 1], V.iloc[max(0, i - riskdesk.WINDOW):i + 1], list(w))
+        out = riskdesk.limit(pd.Series(w), m, riskdesk.index_limits(conf), 200000.0, pd.Series(stay or {}, dtype=float))[0]
+        return out[out > 1e-4].to_dict()
     lock = circuit_closes(C, lows)
     cost, out_since, crashes, stuck = {}, {}, 0, False
     dates = C.index
@@ -1008,7 +1044,7 @@ def backtest(C: pd.DataFrame, V: pd.DataFrame, bench: pd.Series, sectors: pd.Ser
         if month_end or not target:
             picked, _ = select(t, list(target), n, conf, "monthly", crash=crash, banned=ban)
             inv = market_invested(bench, day, conf)
-            target = (weights(t, picked, conf) * inv).to_dict()
+            target = desk((weights(t, picked, conf) * inv).to_dict(), None, i)
             booked = set()
             pending = dict(target)
             continue
@@ -1027,6 +1063,8 @@ def backtest(C: pd.DataFrame, V: pd.DataFrame, bench: pd.Series, sectors: pd.Ser
             if "booked" in reason:
                 booked.add(s_)
             bookings += 1
+        if new and free > 0:
+            nt = desk(nt, {s: w for s, w in nt.items() if s in target}, i)
         target = nt
         pending = dict(target)
     s = pd.Series({d: v for d, v in out_nav})
@@ -1079,8 +1117,8 @@ def run_backtest(n: int | None = None) -> dict:
     bs = benches()
     bench = bs.get("NIFTY 50", pd.Series(dtype=float))
     res = {v: backtest(C, V, bench, sectors, facts, st["settings"], n, v, bs if v == "full" else None, L)
-           for v in ("full", "no_crash_exits", "no_rotation", "no_filter", "no_profit_booking")}
-    res["note"] = ("This tests the price rules only (momentum, sectors, crash exits, profit booking). The fundamentals gate and "
+           for v in ("full", "no_risk_desk", "no_crash_exits", "no_rotation", "no_filter", "no_profit_booking")}
+    res["note"] = ("This tests the price rules only (momentum, sectors, crash exits, profit booking, risk desk). The fundamentals gate and "
                    "the quality and value scores, 65% of the live score, are NOT tested: past filings aren't stored as of each "
                    "date. Today's liquid stocks only, so delisted losers "
                    "are missing (survivorship bias flatters the result). Charges: Zerodha delivery schedule + 0.1% "
@@ -1236,18 +1274,31 @@ def preview_basket(user_id: int, dhan_client=None, now: dt.datetime | None = Non
         unproven = set()
     members = {m["symbol"] for m in last.members}
     day, times = block_schedule(now, st["settings"])
+    risk: list[str] = []
+    for o in orders:
+        o["locked"] = o["side"] == "SELL" and at_lower_circuit(q.get(f"NSE:{o['symbol']}", {}))
+    if conf["live_buys"] and conf["risk_desk"]:        # only buys that could really be sent use up the limits
+        from . import riskdesk
+        real = [o for o in orders if o["side"] == "SELL" or o["symbol"] not in unproven]
+        try:
+            risk = riskdesk.fit_buys(real, _book(), ltp, st["capital"], riskdesk.index_limits(conf))
+        except Exception as e:
+            log.exception("risk desk failed")
+            risk = [f"risk couldn't be measured ({type(e).__name__}), so nothing is bought"]
+            for o in real:
+                if o["side"] == "BUY":
+                    o["asked"], o["qty"] = o["qty"], 0
     for o in orders:
         o["exit"] = o["side"] == "SELL" and o["symbol"] not in members
         quote = q.get(f"NSE:{o['symbol']}", {})
         o["price"] = in_band(o["price"], quote)
-        o["locked"] = o["side"] == "SELL" and at_lower_circuit(quote)
         o.update(plan_blocks(o["side"], o["qty"], o["ltp"], st["settings"], times, o["exit"], o["locked"]))
     for o in orders:
         t = Ticket(symbol=o["symbol"], side=o["side"], qty=o["qty"], order_type="LIMIT", price=o["price"],
                    product="CNC", source=f"index:{last.id}")
         o["problems"] = [p for p in trading.risk_problems(t, acct, q.get(f"NSE:{o['symbol']}", {}), equity, now,
                                                           held=held.get(o["symbol"], 0))
-                         if not p.startswith("Daily order limit")]
+                         if not p.startswith("Daily order limit")] if o["qty"] else ["stopped by the risk desk (reasons below)"]
         if o["side"] == "BUY" and not conf["live_buys"]:
             o["problems"].insert(0, "Dhan index buys are off (Index settings)")
         elif o["side"] == "BUY" and o["symbol"] in unproven:
@@ -1273,7 +1324,7 @@ def preview_basket(user_id: int, dhan_client=None, now: dt.datetime | None = Non
                    {"problems": problems}, f"index:{last.id}", "dhan")
     return {"orders": orders, "skipped": skipped, "problems": problems, "equity": equity, "buy_value": buy_value, "sell_value": sell_value,
             "token": token, "rebalance": last.id, "capital": st["capital"], "invested": last.invested,
-            "day": day, "times": times, "blocks": n_blocks}
+            "day": day, "times": times, "blocks": n_blocks, "risk": risk}
 
 
 def block_schedule(now: dt.datetime | None, conf: dict) -> tuple[dt.date, list[str]]:

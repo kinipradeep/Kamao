@@ -9,6 +9,7 @@
 </div>
 {% if not c.live_buys %}<p class="err"><b>Dhan index buys are off.</b> Sells still work. Switch buys on in Settings below.</p>{% endif %}
 {% set g = ix.scores.gate if ix.scores else none %}<p class="{{ 'muted' if g and g.passed >= st.size else 'err' }}">{% if g %}{{ g.passed }} of {{ g.scored }} scored stocks pass the fundamentals check.{% if g.passed < st.size %} That's fewer than {{ st.size }}, so the index holds fewer stocks and more cash. <a href="/coverage">See what's missing</a>.{% endif %}{% else %}The fundamentals check hasn't run yet: press Rebuild now.{% endif %}</p>
+{% if cur and cur.changes.risk %}<p class="warn"><b>Risk desk:</b> {{ cur.changes.risk|join("; ") }}. <a href="/risk">See the whole picture</a></p>{% endif %}
 {% set bad = cur.members|selectattr('alert')|list if cur else [] %}{% if bad %}<div class="err"><b>Check by hand:</b> {% for m in bad %}{{ m.symbol }}: {{ m.alert }}{{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
 <div class="card" style="margin:8px 0"><b>Live</b> <span class="muted" id="ix-at"></span>
 <div class="row" id="ix-live"><span class="muted">Loading live prices…</span></div></div>
@@ -48,7 +49,7 @@
 <div class="card"><h3>Backtest</h3>{% set bt = st.backtest %}
 {% if bt %}<p class="muted">{{ bt.note }} Last run {{ bt.at[:16]|replace('T', ' ') }} UTC.</p>
 <table><tr><th>Version</th><th>Period</th><th>CAGR</th><th>Volatility</th><th>Worst fall</th><th>Sharpe</th><th>Months beating NIFTY 50</th><th>Turnover / year</th></tr>
-{% for key, label in [('full', 'Kamao Index'), ('no_crash_exits', 'without crash exits'), ('no_rotation', 'without sector rotation'), ('no_filter', 'without the market filter'), ('no_profit_booking', 'without profit booking')] %}{% set r = bt[key] %}
+{% for key, label in [('full', 'Kamao Index'), ('no_risk_desk', 'without the risk desk'), ('no_crash_exits', 'without crash exits'), ('no_rotation', 'without sector rotation'), ('no_filter', 'without the market filter'), ('no_profit_booking', 'without profit booking')] %}{% set r = bt[key] %}
 {% if r and not r.error %}<tr><td><b>{{ label }}</b></td><td>{{ r.start }} → {{ r.end }}</td><td>{{ '%.1f'|format(r.cagr * 100) }}%</td><td>{{ '%.1f'|format(r.volatility * 100) }}%</td><td class="neg">{{ '%.1f'|format(r.max_drawdown * 100) }}%</td><td>{{ r.sharpe }}</td><td>{{ '%.0f'|format((r.months_beating_benchmark or 0) * 100) }}%</td><td>{{ '%.1f'|format(r.turnover_per_year) }}×</td></tr>
 {% elif r %}<tr><td>{{ label }}</td><td colspan="7" class="muted">{{ r.error }}</td></tr>{% endif %}{% endfor %}
 {% set f = bt.full %}{% if f and f.benchmark %}<tr><td>NIFTY 50</td><td></td><td>{{ '%.1f'|format(f.benchmark.cagr * 100) }}%</td><td>{{ '%.1f'|format(f.benchmark.volatility * 100) }}%</td><td class="neg">{{ '%.1f'|format(f.benchmark.max_drawdown * 100) }}%</td><td>{{ f.benchmark.sharpe }}</td><td></td><td></td></tr>{% endif %}
@@ -71,6 +72,7 @@
 <label>Sector %<input name="w_sector" type="number" step="5" value="{{ '%.0f'|format(c.w_sector * 100) }}"></label></div>
 <div class="row"><label>Max per stock %<input name="max_weight" type="number" step="0.5" value="{{ c.max_weight * 100 }}"></label>
 <label>Max per sector %<input name="sector_cap" type="number" step="5" value="{{ c.sector_cap * 100 }}"></label>
+<label>Bad-day limit % (1–5)<input name="risk_bad_day" type="number" step="0.5" min="1" max="5" value="{{ c.risk_bad_day * 100 }}"></label>
 <label>Min traded per day (₹ cr)<input name="min_value_cr" type="number" step="0.5" value="{{ c.min_value_cr }}"></label></div>
 <div class="row"><label>Large cap from (₹ cr)<input name="large_cr" type="number" step="1000" value="{{ '%.0f'|format(c.large_cr) }}"></label>
 <label>Mid cap from (₹ cr)<input name="mid_cr" type="number" step="1000" value="{{ '%.0f'|format(c.mid_cr) }}"></label>

@@ -173,7 +173,7 @@ def test_live_short_needs_its_own_opt_in_lab_pass_and_the_accounts_short_permiss
     short_reco("APSHL")
     ap.update(live_on=True, shorts_paper=False)
     with Session() as s:
-        s.add(LabResult(strategy="intraday_orb_short", style=ap.SHORT, passed=True, metrics={}))
+        s.add(LabResult(strategy="intraday_orb_short", style=ap.SHORT, passed=True, metrics={"judge": "luck-1"}))
         s.commit()
     k = FakeKite()
     k.ltps = {"APSHL": 100.0}

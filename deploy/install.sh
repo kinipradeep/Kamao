@@ -165,7 +165,7 @@ ALTER ROLE kamao_ro WITH LOGIN PASSWORD '${pw}';
 GRANT CONNECT ON DATABASE invplat TO kamao_ro;
 GRANT USAGE ON SCHEMA public TO kamao_ro;
 GRANT SELECT ON companies, filings, events, news, summaries, people, board_roles, financials, shareholding,
-  agent_runs, feed_docs TO kamao_ro;
+  agent_runs, feed_docs, deals TO kamao_ro;
 SQL
   compose restart research research-scheduler >/dev/null
 }

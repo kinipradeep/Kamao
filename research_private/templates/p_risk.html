@@ -1,0 +1,18 @@
+{% extends "p_base.html" %}{% block body %}{% set pc = '%.1f%%' %}
+<div class="card"><h2>Risk desk</h2>
+<p class="muted">What could each book lose, and can you get out? The desk shrinks or blocks buys for the index and the Autopilot; it never enlarges one or picks a stock. It doesn't limit orders you place by hand.{% if r.asof %} Prices to {{ r.asof.strftime('%d %b %Y') }}.{% endif %}</p>
+{% if r.weather %}<p>The market is <b class="{{ 'neg' if r.weather.word == 'nervous' else 'pos' if r.weather.word == 'calm' else '' }}">{{ r.weather.word }}</b>: NIFTY 50 is swinging at a yearly rate of {{ '%.0f'|format(r.weather.vol * 100) }}%, higher than on {{ '%.0f'|format(r.weather.rank * 100) }}% of stored days.</p>{% endif %}</div>
+{% for b in r.books %}<div class="card"><h3>{{ b.name }}</h3>
+<div class="row"><div>Bad day (worst 1 in 40)<div class="big neg">−₹{{ '{:,.0f}'.format(b.bad_day_rs) }}</div><span class="muted">{{ pc|format(b.bad_day * 100) }}{% if b.limit %} · limit {{ pc|format(b.limit * 100) }}{% endif %}</span></div>
+<div>Three largest locked, down 40%<div class="big neg">−₹{{ '{:,.0f}'.format(b.lock_rs) }}</div><span class="muted">{{ pc|format(b.lock * 100) }}</span></div>
+<div>Invested<div class="big">{{ '%.0f'|format(b.invested * 100) }}%</div><span class="muted">{{ b.n }} stocks · of ₹{{ '{:,.0f}'.format(b.capital) }}</span></div>
+<div>Forecast check<div class="big">{% if b.check %}{{ b.check.breaches }} of {{ b.check.days }}{% else %}—{% endif %}</div><span class="{{ 'muted' if not b.check or b.check.ok else 'neg' }}">{% if b.check %}days past the line; about {{ b.check.expected }} expected{% if not b.check.ok %}: too optimistic, expect worse{% endif %}{% else %}not enough history{% endif %}</span></div></div>
+{% for w in b.warn %}<p class="warn">{{ w }}</p>{% endfor %}
+{% if b.groups %}<p class="muted">Move together: {% for g, x in b.groups %}{{ g|join(', ') }} ({{ '%.0f'|format(x * 100) }}%){{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+<details><summary>What adds the most risk</summary><table><tr><th>Stock</th><th>Size</th><th>Daily swing</th><th>Adds to a bad day</th><th>Days to sell</th></tr>
+{% for x in b.top %}<tr><td>{{ x.symbol }}</td><td>{{ pc|format(x.weight * 100) }}</td><td>{{ pc|format(x.vol * 100) }}</td><td>{{ '%+.2f%%'|format(x.adds * 100) }}</td><td>{{ '%.1f'|format(x.days) if x.days is not none and x.days == x.days else '—' }}</td></tr>{% endfor %}</table></details></div>
+{% else %}<div class="card"><p class="muted">Nothing held yet.</p></div>{% endfor %}
+<div class="card"><h3>Crowding and traps</h3><p class="muted">Who is selling to you, and is everyone already in? 25 or more is a warning; 50 or more blocks a new buy. Nothing is sold because of this score. The points are judgement, not fitted to past data, and "not checked" is not the same as clear.</p>
+<table><tr><th>Stock</th><th>Score</th><th style="text-align:left">Why</th><th style="text-align:left">Not checked</th></tr>
+{% for s, t in r.traps|dictsort if t.score %}<tr><td><b>{{ s }}</b></td><td class="{{ 'neg' if t.score >= 25 else '' }}">{{ t.score }} {{ t.level if t.level != 'clear' }}</td><td style="text-align:left">{{ t.why|join('; ') }}</td><td class="muted" style="text-align:left">{{ t.unchecked|join(', ') }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No warning signs in {{ r.symbols|length }} stocks, from what could be checked.</td></tr>{% endfor %}</table></div>{% endblock %}

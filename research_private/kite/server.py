@@ -801,6 +801,12 @@ def _run_lab():
         _LAB["running"], _LAB["finished"] = False, time.time()
 
 
+@app.get("/risk", response_class=HTMLResponse)
+def risk_page(request: Request, u: PrivateUser = Depends(admin_only)):
+    from .. import riskdesk
+    return render(request, "p_risk.html", u, r=riskdesk.summary())
+
+
 _IR_JOB = {"running": False, "note": None}
 
 
@@ -895,6 +901,7 @@ def index_settings(request: Request, token: str = Form(""), capital: str = Form(
                    w_sector: str = Form(""), max_weight: str = Form(""), sector_cap: str = Form(""),
                    min_value_cr: str = Form(""), large_cr: str = Form(""), mid_cr: str = Form(""), small_cr: str = Form(""),
                    market_filter: str = Form(""), w_value: str = Form(""), live_buys: str = Form(""),
+                   risk_bad_day: str = Form(""),
                    u: PrivateUser = Depends(admin_only)):
     """Bounded so a typo can't build something silly; the factor weights are rescaled to add up to 100%."""
     check_csrf(request, token)
@@ -916,7 +923,7 @@ def index_settings(request: Request, token: str = Form(""), capital: str = Form(
                min_value_cr=_num(min_value_cr, 0.5, 100, c["min_value_cr"]),
                large_cr=_num(large_cr, 10000, 1000000, c["large_cr"]), mid_cr=_num(mid_cr, 2000, 500000, c["mid_cr"]),
                small_cr=_num(small_cr, 200, 100000, c["small_cr"]), market_filter=market_filter == "yes",
-               live_buys=live_buys == "yes", rules=kindex.RULES)
+               live_buys=live_buys == "yes", risk_bad_day=_num(risk_bad_day, 1, 5, c["risk_bad_day"] * 100) / 100, rules=kindex.RULES)
     kindex.update(capital=_num(capital, 10000, 1e8, kindex.state()["capital"]), size=n, settings=new)
     return RedirectResponse("/index?msg=Saved.+Applies+from+the+next+rebuild", 303)
 

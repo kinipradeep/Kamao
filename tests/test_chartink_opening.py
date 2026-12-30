@@ -96,7 +96,7 @@ def test_autopilot_enters_chartink_opening_picks_early_paper_until_the_lab_passe
     ck_reco("APOWN", ["gap_and_go"], "09:18")
     ap.update(live_on=True)
     with Session() as s:
-        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={}))   # 09:25 entries only
+        s.add(LabResult(strategy="intraday_orb", style="intraday", passed=True, metrics={"judge": "luck-1"}))   # 09:25 entries only
         s.commit()
     k = FakeKite()
     k.ltps = {"APCK": 100.0, "APOWN": 100.0}
@@ -106,7 +106,7 @@ def test_autopilot_enters_chartink_opening_picks_early_paper_until_the_lab_passe
     got = {(e["symbol"], e["mode"]) for e in r["entries"]}
     assert got == {("APCK", "paper")} and not k.orders                         # only Chartink picks; no real money yet
     with Session() as s:
-        s.add(LabResult(strategy=lab.OPEN_INSIDE, style="intraday", passed=True, metrics={}))
+        s.add(LabResult(strategy=lab.OPEN_INSIDE, style="intraday", passed=True, metrics={"judge": "luck-1"}))
         s.query(AutoPosition).delete()
         s.commit()
     r = ap.cycle(now=at(9, 21), kite=k, quotes=dict(k.ltps))

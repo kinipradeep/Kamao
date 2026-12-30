@@ -170,7 +170,7 @@ def test_old_lab_pass_does_not_unlock_real_money():
         s.add(LabResult(strategy="momentum_6m", style="momentum", passed=True, metrics={}))
         s.commit()
         assert "momentum_6m" not in lab.passed_strategies()
-        s.add(LabResult(strategy="momentum_6m", style="momentum", passed=True, metrics={"rules": safety.RULES}))
+        s.add(LabResult(strategy="momentum_6m", style="momentum", passed=True, metrics={"rules": safety.RULES, "judge": "luck-1"}))
         s.commit()
         assert "momentum_6m" in lab.passed_strategies()
         s.query(LabResult).filter(LabResult.strategy == "momentum_6m").delete()
