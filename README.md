@@ -198,16 +198,21 @@ A separate service with its own database, served by Caddy on port 443 at its own
 
 **Kamao Index (Index tab).** Your own index of 30 stocks across sectors and sizes, aiming to beat NIFTY 50. The Dhan basket defaults to ₹2,00,000.
 
-How stocks are scored, as percentiles across the liquid scan universe:
-- **Momentum (40%):** NSE's normalised momentum score, which is 6- and 12-month returns divided by 1-year volatility. Kamao skips the latest month, as MSCI does.
-- **Quality (30%):** ROE, ROCE, debt/equity (not used for lenders), operating cash flow / profit and profit growth, from exchange filings.
-- **Volume accumulation (15%):** 20-day vs 120-day traded value, and volume on up days vs down days.
-- **Sector rotation (15%):** each sector's 3- and 6-month strength against the other sectors. The weakest two sectors take no new stocks.
+**Fundamentals decide what can enter.** A stock needs complete, recent figures that pass every minimum: ROE and ROCE ≥ 12%, debt/equity ≤ 1, positive operating cash flow, two profitable years and promoter pledge ≤ 5% (lenders: ROE, profit and pledge only). Missing data means no entry. If fewer than 30 stocks pass, the index holds fewer stocks and more cash.
+- **Where the figures come from:** exchange filings, which Kamao stores only as they come out, plus your Screener export (Index → Import fundamentals) or browser capture. There's no pledge feed, so pledge comes only from the export or capture. Export figures count for 120 days.
+
+How passing stocks are ranked, as percentiles:
+- **Quality (45%):** ROE, ROCE, debt/equity, operating cash flow / profit and profit growth.
+- **Value (20%):** earnings yield, half against the market and half against its own sector.
+- **Momentum (20%):** 6- and 12-month returns divided by 1-year volatility, skipping the latest month.
+- **Sector rotation (10%)** and **volume accumulation (5%)**. The weakest two sectors take no new stocks.
 
 Who gets in and who leaves:
-- **Entry checks:** price above its 200-day average, a positive 6-month return, at least ₹2 cr traded a day, promoter pledge ≤ 25%, and news sentiment above −0.4.
+- **Price checks for entry:** above the 200-day average, a positive 6-month return, at least ₹2 cr traded a day, less than 25% above the 50-day average, within 15% of the 3-month high, and news sentiment above −0.4.
+- **Crash exits, every close, whatever the rank:** 15% under cost, 20% under the 3-month high, or a close at the lower circuit. The stock can't return for 60 days. A fall that matches a split or bonus ratio is flagged for you to check instead.
+- **Dhan:** index buys are off until you tick the box in Settings; sells always work. A held stock is never topped up when it's 10%+ under cost or lacks full fundamentals. One stock's problem no longer blocks the rest of the basket.
 - **Size mix:** 12 large / 9 mid / 6 small / 3 micro, at most 5 stocks per sector. Market cap is shares (from filings) × price, with cut-offs editable in settings to match AMFI's list.
-- **Weights:** follow the score, between 1.5% and 6% per stock and at most 25% per sector.
+- **Weights:** follow the score, between 1.5% and 6% per stock (micro caps at most 2%) and at most 25% per sector.
 - **Market filter:** when NIFTY 50 is below its 200-day average and down over 6 months, only 70% is invested.
 
 When things happen:

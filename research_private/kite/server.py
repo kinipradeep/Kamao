@@ -838,13 +838,14 @@ def index_settings(request: Request, token: str = Form(""), capital: str = Form(
                    mix: str = Form(""), w_momentum: str = Form(""), w_quality: str = Form(""), w_volume: str = Form(""),
                    w_sector: str = Form(""), max_weight: str = Form(""), sector_cap: str = Form(""),
                    min_value_cr: str = Form(""), large_cr: str = Form(""), mid_cr: str = Form(""), small_cr: str = Form(""),
-                   market_filter: str = Form(""), u: PrivateUser = Depends(admin_only)):
+                   market_filter: str = Form(""), w_value: str = Form(""), live_buys: str = Form(""),
+                   u: PrivateUser = Depends(admin_only)):
     """Bounded so a typo can't build something silly; the factor weights are rescaled to add up to 100%."""
     check_csrf(request, token)
     from .. import kindex
     c = kindex.state()["settings"]
     ws = {k: _num(v, 0, 100, c[k] * 100) / 100 for k, v in (("w_momentum", w_momentum), ("w_quality", w_quality),
-                                                             ("w_volume", w_volume), ("w_sector", w_sector))}
+                                                             ("w_volume", w_volume), ("w_sector", w_sector), ("w_value", w_value))}
     tot = sum(ws.values()) or 1.0
     new = {k: round(v / tot, 4) for k, v in ws.items()}
     n = int(_num(size, 10, 60, kindex.state()["size"]))
@@ -858,9 +859,30 @@ def index_settings(request: Request, token: str = Form(""), capital: str = Form(
                sector_cap=_num(sector_cap, 10, 50, c["sector_cap"] * 100) / 100,
                min_value_cr=_num(min_value_cr, 0.5, 100, c["min_value_cr"]),
                large_cr=_num(large_cr, 10000, 1000000, c["large_cr"]), mid_cr=_num(mid_cr, 2000, 500000, c["mid_cr"]),
-               small_cr=_num(small_cr, 200, 100000, c["small_cr"]), market_filter=market_filter == "yes")
+               small_cr=_num(small_cr, 200, 100000, c["small_cr"]), market_filter=market_filter == "yes",
+               live_buys=live_buys == "yes", rules=kindex.RULES)
     kindex.update(capital=_num(capital, 10000, 1e8, kindex.state()["capital"]), size=n, settings=new)
     return RedirectResponse("/index?msg=Saved.+Applies+from+the+next+rebuild", 303)
+
+
+@app.post("/index/fundamentals")
+async def index_fundamentals(request: Request, u: PrivateUser = Depends(admin_only)):
+    """The owner's own Screener screen export (CSV) for the fundamentals gate; private research only."""
+    form = await request.form(max_files=1, max_fields=5)
+    check_csrf(request, str(form.get("token") or ""))
+    from ..browser_capture import import_screener_csv
+    f = form.get("file")
+    try:
+        data = await f.read(5_000_001) if hasattr(f, "read") else b""
+        if not data or len(data) > 5_000_000:
+            raise ValueError("choose a CSV file up to 5 MB")
+        out = import_screener_csv(data.decode("utf-8-sig", errors="replace"))
+        msg = f"Fundamentals read for {out['rows']} companies. Press Rebuild now to use them"
+        if out["missing"]:
+            msg += ". Columns not found: " + ", ".join(out["missing"])
+    except Exception as e:
+        msg = f"Couldn't read that file: {e}"
+    return RedirectResponse("/index?msg=" + quote_plus(msg[:300]), 303)
 
 
 @app.post("/index/build")

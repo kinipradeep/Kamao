@@ -1032,12 +1032,21 @@ def test_index_page_settings_and_rebuild(people, fake, monkeypatch):
     assert 'href="/index"' in admin.get("/").text
     tok = _tok(admin, "/index")
     admin.post("/index/settings", data={"token": tok, "capital": "300000", "size": "999", "mix": "10/10/6/4",
-                                       "w_momentum": "50", "w_quality": "50", "w_volume": "0", "w_sector": "0",
+                                       "w_momentum": "50", "w_quality": "50", "w_volume": "0", "w_sector": "0", "w_value": "0",
                                        "max_weight": "40", "market_filter": "yes"})
     st = kindex.state()
     c = st["settings"]
     assert st["capital"] == 300000 and st["size"] == 60 and c["mix"] == {"large": 10, "mid": 10, "small": 6, "micro": 4}
     assert c["w_momentum"] == 0.5 and c["w_volume"] == 0 and c["max_weight"] == 0.15 and c["market_filter"]
+    assert not c["live_buys"] and "Dhan index buys are off" in admin.get("/index").text      # only a tick turns them on
+    csv = b"NSE Code,Return on equity\nPAGETEST,20\n"
+    r = admin.post("/index/fundamentals", data={"token": tok}, files={"file": ("s.csv", csv)}, follow_redirects=True)
+    assert "read for 1 companies" in r.text and "Pledged percentage" in r.text               # says what's missing
+    assert admin.post("/index/fundamentals", data={"token": "bad"}, files={"file": ("s.csv", csv)}).status_code == 400
+    from research_private.kite.store import BrowserCapture
+    with Session() as s:
+        s.query(BrowserCapture).filter(BrowserCapture.symbol == "PAGETEST").delete()
+        s.commit()
     monkeypatch.setattr(kindex, "propose", lambda kind="monthly", **kw: (_ for _ in ()).throw(RuntimeError("No daily candles yet")))
     r = admin.post("/index/build", data={"token": tok}, follow_redirects=True)
     assert "Rebuilding" in r.text                              # runs in the background
@@ -1057,6 +1066,7 @@ def test_index_page_settings_and_rebuild(people, fake, monkeypatch):
                                        "reason": "rank 1"}]))
         s.commit()
     page = admin.get("/index").text
+    assert "not checked" in page                              # a list built before the fundamentals rules
     assert "AAA" in page and "market filter on" in page and "Preview Dhan basket" in page and "overweight" in page
     r = admin.post("/index/basket", data={"token": tok}, follow_redirects=True)
     assert "Dhan" in r.text                                   # no Dhan account linked: refused with a reason

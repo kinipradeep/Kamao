@@ -31,7 +31,8 @@ have() { [[ -f "backups/$1.age" || -f "backups/$1" ]]; }
 
 for f in "db-$DATE.dump" "files-$DATE.tgz" "private-$DATE.tgz"; do have "$f" || { echo "missing backups/$f" >&2; exit 1; }; done
 # Check every archive decrypts before touching anything.
-src "db-$DATE.dump" | head -c 5 | grep -q PGDMP || { echo "database dump unreadable" >&2; exit 1; }
+magic=$(src "db-$DATE.dump" | head -c 5 || true)      # head closes the pipe early; that isn't a failure
+[ "$magic" = PGDMP ] || { echo "database dump unreadable" >&2; exit 1; }
 for f in "files-$DATE.tgz" "private-$DATE.tgz"; do src "$f" | tar tzf - >/dev/null; done
 if have "secrets-$DATE.tgz"; then src "secrets-$DATE.tgz" | tar tzf - >/dev/null; fi
 

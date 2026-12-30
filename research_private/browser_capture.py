@@ -83,6 +83,69 @@ def import_file(path) -> int:
     return n
 
 
+# Screener screen export (CSV): column name, lower case -> our field
+_CSV = {"nse code": "symbol", "price to earning": "pe", "return on capital employed": "roce", "return on equity": "roe",
+        "debt to equity": "debt_to_equity", "pledged percentage": "pledged_pct", "promoter holding": "promoter_holding",
+        "profit growth 3years": "profit_growth_3y", "sales growth 3years": "sales_growth_3y",
+        "market capitalization": "market_cap_cr", "profit growth": "profit_growth_1y",
+        "cash from operations last year": "_cfo", "profit after tax last year": "_pat",
+        "profit after tax preceding year": "_pat_prev"}
+CSV_NEEDED = ("NSE Code", "Return on equity", "Return on capital employed", "Debt to equity", "Pledged percentage",
+              "Price to Earning", "Cash from operations last year", "Profit after tax last year",
+              "Profit after tax preceding year")
+
+
+def import_screener_csv(text: str, day: dt.date | None = None) -> dict:
+    """The owner's own Screener screen export, private research only. Returns {"rows": n, "missing": [columns]}."""
+    import csv
+    import io
+    import math
+    day = day or dt.date.today()
+    rd = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    names = {c: _CSV[c.strip().lower()] for c in rd.fieldnames or [] if c and c.strip().lower() in _CSV}
+    if "symbol" not in names.values():
+        raise ValueError("no 'NSE Code' column: export the screen from Screener as CSV")
+    missing = [c for c in CSV_NEEDED if _CSV[c.lower()] not in names.values()]
+    init_db()
+    n = 0
+    with Session() as s:
+        have = {x.symbol: x for x in s.scalars(select(BrowserCapture).where(
+            BrowserCapture.captured_on == day, BrowserCapture.source == "screener-csv"))}
+        for raw in rd:
+            row = {}
+            for c, k in names.items():
+                v = (raw.get(c) or "").strip()
+                if k == "symbol":
+                    row[k] = v.upper()
+                    continue
+                try:
+                    x = float(v.replace(",", ""))
+                except ValueError:
+                    continue
+                if math.isfinite(x):
+                    row[k] = x
+            sym = row.pop("symbol", "")
+            if not sym or len(sym) > 32 or not sym.replace("-", "").replace("&", "").isalnum():
+                continue
+            cfo, pat, prev = row.pop("_cfo", None), row.pop("_pat", None), row.pop("_pat_prev", None)
+            if pat is not None:
+                row["net_profit_fy"] = pat
+                if cfo is not None and pat > 0:
+                    row["cfo_to_profit"] = round(cfo / pat, 2)
+                if prev is not None:
+                    row["profit_years"], row["loss_years"] = 2, int(pat <= 0) + int(prev <= 0)
+            if not row:
+                continue
+            if sym in have:
+                have[sym].data = row
+            else:
+                have[sym] = BrowserCapture(captured_on=day, source="screener-csv", symbol=sym, data=row)
+                s.add(have[sym])
+            n += 1
+        s.commit()
+    return {"rows": n, "missing": missing}
+
+
 def run() -> int:
     FOLDER.mkdir(parents=True, exist_ok=True)
     total = 0

@@ -76,6 +76,10 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   confirm approves the day's block plan (owner decision): blocks are placed at their times as CNC limit orders,
   never above the confirmed cap (buys) / below the floor (rebalance sells), unfilled remainder cancelled at 15:20,
   never chased. Sells only the index's own book (IndexHolding), never other holdings; "Stop the plan" always works.
+  Fundamentals first (owner decision, 30 Dec 2026): entry needs complete, recent fundamentals passing every minimum;
+  missing data is never neutral or a pass. Crash exits run daily whatever the rank. Real buys stay off until the owner
+  ticks `live_buys`; sells always work. Never top up a stock well under cost. A stock locked at its lower circuit gets
+  one sell at the circuit price from the open. The backtest can't test the fundamentals part: always say so.
   Learned model (`learn_ml.py`, owner decision Dec 2026): retrained nightly into a LightGBM text weights file per list
   (never pickle); point-in-time features only (lab rows leave AI/Chartink/forecast missing, never back-filled); it
   decides only after beating the model in use, the prior and the logistic model on >= 50 unseen live ideas, is

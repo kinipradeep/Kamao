@@ -51,7 +51,7 @@ fi
 chmod 600 backups/*
 find backups -type f -mtime +14 -delete
 
-if command -v rclone >/dev/null && rclone listremotes | grep -q '^kamao-backup:'; then
+if command -v rclone >/dev/null && grep -q '^kamao-backup:' <<<"$(rclone listremotes)"; then
   if [[ -n "$RECIPIENT" ]]; then
     rclone copy backups kamao-backup:kamao-backups --include '*.age' --max-age 48h
   else

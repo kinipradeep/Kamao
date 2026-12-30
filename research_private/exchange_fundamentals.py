@@ -9,6 +9,7 @@ Per symbol (consolidated figures when the company files them, else standalone):
   current_ratio      current assets / current liabilities
   sales_growth_1y, profit_growth_1y      latest full year vs the year before (%)
   q_sales_yoy, q_profit_yoy              latest quarter vs the same quarter a year earlier (%), when both are filed
+  net_profit_fy      latest full year (₹ crore); profit_years / loss_years: years filed / with a loss, of the last two
   results_date       period end of the latest quarter (for staleness)
 These merge into the same scorecard as the browser-capture ratios (review.fundamental_from_capture).
 """
@@ -53,6 +54,10 @@ def ratios(rows: list[tuple]) -> dict:
         out["current_ratio"] = _div(cur.get("current_assets"), cur.get("current_liabilities"))
         out["sales_growth_1y"] = _pct(cur.get("sales"), prev.get("sales"))
         out["profit_growth_1y"] = _pct(cur.get("net_profit"), prev.get("net_profit"))
+        out["net_profit_fy"] = np_                       # ₹ crore
+        profits = [data[("FY", e)].get("net_profit") for e in fy[-2:]]
+        out["profit_years"] = sum(p is not None for p in profits)
+        out["loss_years"] = sum(p is not None and p <= 0 for p in profits)
         out["fy_end"] = fy[-1].isoformat()
     qs = sorted(e for t, e in data if t == "Q")
     if qs:
