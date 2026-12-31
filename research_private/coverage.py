@@ -128,9 +128,16 @@ def feeds() -> list[dict]:
     now = dt.datetime.now(dt.timezone.utc)
     out = []
     try:
-        from invplat.db import AgentRun, FeedDoc, Session as Pub
+        from invplat.db import AgentRun, Company, FeedDoc, Session as Pub
         from sqlalchemy import func
         with Pub() as s:
+            n = s.scalar(select(func.count()).select_from(Company).where(Company.nse_symbol.is_not(None))) or 0
+            r = s.scalars(select(AgentRun).where(AgentRun.agent == "company_master").order_by(AgentRun.started_at.desc()).limit(1)).first()
+            at = r and (r.started_at if r.started_at.tzinfo else r.started_at.replace(tzinfo=dt.timezone.utc))
+            full = n >= 1000
+            out.append({"feed": "Company list", "last": at.astimezone(IST).strftime("%d %b %H:%M") if at else None, "read": n, "failed": 0,
+                        "ok": full, "blind": not full, "note": None if full else
+                        (f"holds {n} companies, so no filing can be matched to a stock. " + ((r.message if r else None) or "Loading it is retried every 30 minutes"))})
             for agent, kinds, label in (("fundamentals", ("results", "annual"), "Results and annual reports"),
                                         ("shareholding", ("shareholding",), "Shareholding and pledges")):
                 r = s.scalars(select(AgentRun).where(AgentRun.agent == agent).order_by(AgentRun.started_at.desc()).limit(1)).first()
