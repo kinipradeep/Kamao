@@ -1,0 +1,6 @@
+{
+  "name": "kamao-fundamentals",
+  "version": "0.1.0",
+  "description": "Fills Kamao's fundamentals workbook from company filings, checks every row, and helps upload it back.",
+  "author": {"name": "Pradeep Kini"}
+}

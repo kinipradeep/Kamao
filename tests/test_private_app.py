@@ -1130,3 +1130,21 @@ def test_risk_desk_page(people, fake, monkeypatch):
     with Session() as s:
         s.query(IndexRebalance).delete()
         s.commit()
+
+
+def test_fundamentals_workbook_pages(people, fake, monkeypatch):
+    from research_private import coverage, sheet
+    from research_private.kite import server
+    server._tries.clear()
+    monkeypatch.setattr(coverage, "focus", lambda n: ["COVA"])
+    admin, _ = _admin_client(server.app)
+    x = admin.get("/coverage/export")
+    assert x.status_code == 200 and x.content[:2] == b"PK" and "kamao-fundamentals-" in x.headers["content-disposition"]
+    tok = _tok(admin, "/coverage")
+    up = lambda name, data, t=tok: admin.post("/coverage/upload", data={"token": t}, files={"file": (name, data)})
+    assert up("a.xlsx", x.content, "bad").status_code == 400
+    assert "1 row(s) were still empty" in up("a.xlsx", x.content).text
+    assert "Nothing was saved" in up("a.xlsx", b"junk").text and "Nothing was saved" in up("a.csv", b"junk").text
+    monkeypatch.setattr(sheet, "load", lambda d: {"saved": 1, "ready": 0, "empty": 0, "problems": [("COVA", ["bad <b>unit</b>"])]})
+    assert "bad &lt;b&gt;unit" in up("a.xlsx", x.content).text
+    assert "Nothing to remove" in admin.post("/coverage/remove", data={"token": tok, "symbol": "cova"}, follow_redirects=True).text

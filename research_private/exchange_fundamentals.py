@@ -105,7 +105,7 @@ def ttm_profit(data: dict) -> tuple[float | None, dt.date | None]:
 COMPARE = ("sales", "net_profit", "total_equity", "total_assets")
 
 
-def reconcile(nse: list[tuple], own: list[tuple]) -> tuple[list[tuple], str | None, int, int]:
+def reconcile(nse: list[tuple], own: list[tuple], names=("NSE", "the company's document")) -> tuple[list[tuple], str | None, int, int]:
     """(NSE rows plus the periods NSE lacks from the company's site, disagreement, figures compared, figures agreeing)."""
     have = {(e, t, c, i): v for e, t, c, i, v in nse if v is not None}
     periods = {(e, t, c) for e, t, c, *_ in nse}
@@ -116,7 +116,7 @@ def reconcile(nse: list[tuple], own: list[tuple]) -> tuple[list[tuple], str | No
             if abs(x - v) <= max(0.02 * max(abs(x), abs(v)), 1.0):
                 ok += 1
             elif bad is None:
-                bad = f"{i.replace('_', ' ')} for {t} {e:%b %Y}: NSE says ₹{x:,.0f} cr, the company's document ₹{v:,.0f} cr"
+                bad = f"{i.replace('_', ' ')} for {t} {e:%b %Y}: {names[0]} says ₹{x:,.0f} cr, {names[1]} ₹{v:,.0f} cr"
     # a period NSE only partly covers (results without a cash flow, say) gets just the missing items
     extra = [r for r in own if (r[0], r[1], r[2], r[3]) not in have
              and not (r[3] == "borrowings_unknown" and (r[0], r[1], r[2]) in periods)]
@@ -125,18 +125,24 @@ def reconcile(nse: list[tuple], own: list[tuple]) -> tuple[list[tuple], str | No
 
 def for_symbols(symbols, since_years: int = 3) -> dict[str, dict]:
     """{symbol: ratios} from the exchange filings, filled in from the companies' own sites."""
-    from . import ir_reader
+    from . import ir_reader, sheet
     symbols = list(symbols)
     by = _exchange_rows(symbols, since_years)
-    own = ir_reader.rows(symbols)
+    own, typed = ir_reader.rows(symbols), sheet.rows(symbols)
     out = {}
-    for sym in set(by) | set(own):
+    for sym in set(by) | set(own) | set(typed):
         nse = by.get(sym, [])
         merged, conflict, n, ok = reconcile(nse, own.get(sym, []))
+        if sym in typed:                                 # an uploaded sheet only fills what the filings lack
+            have, last = {r[:4] for r in merged}, max(r[0] for r in typed[sym])
+            rows = [r for r in typed[sym] if r[0] == last or r[:4] not in have]     # last year's figures get restated: not a clash
+            merged, clash, n2, ok2 = reconcile(merged, rows, ("the filing", "your spreadsheet"))
+            conflict, n, ok = conflict or clash, n + n2, ok + ok2
         out[sym] = ratios(merged)
         if conflict:
             out[sym]["conflict"] = conflict
-        out[sym]["sources"] = " + ".join(x for x, y in (("NSE", nse), ("company site", own.get(sym))) if y)
+        out[sym]["sources"] = " + ".join(x for x, y in (("NSE", nse), ("company site", own.get(sym)),
+                                                         ("spreadsheet", typed.get(sym))) if y)
         if n:
             out[sym]["compared"], out[sym]["agreed"] = n, ok
     return out

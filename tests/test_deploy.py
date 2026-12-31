@@ -234,3 +234,38 @@ def test_order_switch_typos_in_kamao_env_are_caught_not_silently_ignored(repo):
     assert parse(repo / ".env.private")["KITE_ALLOW_ORDERS"] == "1" and out["orders"] == {"zerodha": True, "dhan": False}
     cfg.write_text(example.replace("KITE_ALLOW_ORDERS=0", "KITE_ALLOW_ORDERS=1") + "KITE_ALLOW_ORDERS=1\n")
     render_env.render(repo, cfg, "203.0.113.10", {})                  # the same value twice is harmless
+
+
+def test_research_may_read_every_public_table_it_uses_and_no_personal_data():
+    from invplat import db
+    sql = "\n".join(x for x in (ROOT / "ops/readonly_grants.sql").read_text().splitlines() if not x.startswith("--"))
+    granted = set(re.findall(r"\w+", re.search(r"GRANT SELECT ON (.*?) TO", sql, re.S)[1]))
+    names = set()
+    for p in (ROOT / "research_private").rglob("*.py"):
+        for m in re.findall(r"from invplat\.db import ([^\n#]+)", p.read_text()):
+            names |= {x.split(" as ")[0].strip(" ()") for x in m.split(",")}
+    used = {getattr(db, n).__tablename__ for n in names if hasattr(getattr(db, n, None), "__tablename__")}
+    assert {"agent_runs", "feed_docs", "deals", "shareholding"} <= used and used <= granted
+    assert granted <= set(db.Base.metadata.tables)                      # one unknown name would refuse the whole grant
+    assert not granted & {"users", "consents", "watchlist", "auth_attempts"}
+    assert "readonly_grants.sql" in (ROOT / "deploy/install.sh").read_text()
+
+
+def test_an_update_runs_the_new_installers_steps(repo, tmp_path_factory):
+    """The running script is the old one; after pulling, the new one has to take over at once, not one update later."""
+    git = lambda d, *a: subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                                       capture_output=True, text=True)
+    git(repo, "init", "-qb", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "one")
+    live = tmp_path_factory.mktemp("srv") / "kamao"
+    subprocess.run(["git", "clone", "-q", str(repo), str(live)], check=True)
+    sh = repo / "deploy/install.sh"
+    sh.write_text(sh.read_text().replace("    render_settings\n    echo", "    render_settings\n    echo NEW-STEP\n    echo"))
+    git(repo, "commit", "-qam", "two")
+    env = {**os.environ, "KAMAO_DIR": str(live), "KAMAO_DRY_RUN": "1", "KAMAO_REPO": str(repo),
+           "KAMAO_CONFIG": str(live / "kamao.env"), "PUBLIC_IP": "192.0.2.44", "CONTACT_EMAIL": "me@kamao.in"}
+    for _ in range(2):                                                    # an update, then one with nothing new
+        r = subprocess.run(["bash", str(live / "deploy/install.sh")], env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.count("NEW-STEP") == 1 and json.loads(r.stdout.strip().splitlines()[-1])["domain"] == "192-0-2-44.sslip.io"

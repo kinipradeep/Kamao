@@ -464,7 +464,7 @@ def value_scores(close: pd.Series, fund: dict[str, dict], shares_cr: pd.Series |
 
 
 def load_fundamentals(symbols: list[str], today: dt.date | None = None) -> dict[str, dict]:
-    """Exchange filings, then the companies' own sites, then an optional Screener export / browser capture.
+    """Exchange filings, then the companies' own sites, then an uploaded workbook, then an optional Screener export.
     Stale figures are dropped. pledged_pct: promoter shares pledged or encumbered, from a pattern under 200 days old."""
     from . import exchange_fundamentals
     from sqlalchemy import select as sql
@@ -494,11 +494,15 @@ def load_fundamentals(symbols: list[str], today: dt.date | None = None) -> dict[
 
 def pledges(symbols: list[str], today: dt.date) -> dict[str, tuple[dt.date, float, str]]:
     """{symbol: (quarter, % of promoters' shares encumbered, source)}: NSE's pattern, else the company's own if newer."""
-    from . import ir_reader
+    from . import ir_reader, sheet
     out: dict[str, tuple[dt.date, float, str]] = {}
-    for sym, f in ir_reader.holdings(symbols).items():
+    for sym, f in sheet.holdings(symbols).items():
         if _have(f.get("pledged")):
-            out[sym] = (dt.date.fromisoformat(f["quarter_end"]), float(f["pledged"]), "company site")
+            out[sym] = (dt.date.fromisoformat(f["quarter_end"]), float(f["pledged"]), "spreadsheet")
+    for sym, f in ir_reader.holdings(symbols).items():
+        q = dt.date.fromisoformat(f["quarter_end"])
+        if _have(f.get("pledged")) and (sym not in out or q >= out[sym][0]):
+            out[sym] = (q, float(f["pledged"]), "company site")
     try:
         from sqlalchemy import select as sql
         from invplat.db import Company, Session as Pub, Shareholding
