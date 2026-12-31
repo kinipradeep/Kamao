@@ -112,6 +112,9 @@ SECTORS = [   # (broad sector, keywords in the exchange's industry name), checke
 ]
 
 
+_LENDER_NAME = re.compile(r"\b(bank|finance|financial|insurance|fincorp|finserv|finvest|housing finance)\b", re.I)
+
+
 def sector_of(industry) -> str:
     """Broad sector from the exchange's industry name; anything that isn't a name (missing, NaN) is "Others"."""
     s = industry.lower() if isinstance(industry, str) else ""
@@ -139,8 +142,9 @@ def company_facts(symbols: list[str]) -> pd.DataFrame:
         from invplat.db import Company, Financial, Session as Pub, Shareholding
         with Pub() as s:
             comp = dict(s.execute(select(Company.nse_symbol, Company.isin).where(Company.nse_symbol.in_(symbols))).all())
-            for sym, ind in s.execute(select(Company.nse_symbol, Company.industry).where(Company.nse_symbol.in_(symbols))):
-                out.at[sym, "industry"] = ind
+            for sym, ind, name in s.execute(select(Company.nse_symbol, Company.industry, Company.name)
+                                            .where(Company.nse_symbol.in_(symbols))):
+                out.at[sym, "industry"] = ind or ("Financial Services" if _LENDER_NAME.search(name or "") else None)
             isins = {v: k for k, v in comp.items()}
             rows = s.execute(select(Financial.isin, Financial.period_end, Financial.line_item, Financial.value)
                              .where(Financial.isin.in_(list(isins)),
@@ -266,6 +270,7 @@ def sync_benchmarks(kite, years: int = 3) -> dict[str, int]:
 
 
 _FUND_NAME = re.compile(r"\bETF\b|BEES|\bFUND\b|\bINDEX\b|LIQUID|\bGILT\b|\bBOND\b|\bSDL\b|MONEY MARKET|OVERNIGHT")
+NOT_A_COMPANY = re.compile(r"^\d+(GS|G[A-Z]|[A-Z]{2})\d+|^SGB|-(GB|GS|SG|IV|RR|N\d|[A-Z]\d)$|^(GOLD|SILVER)\d*$|^[A-Z]*BBETF")   # bonds, trusts
 _FUND_SYMBOL = re.compile(r"(BEES|ETF|IETF|LIQUID|GILT)$|^(LIQUID|GOLD|SILVER)(BEES|ETF|CASE|IETF|ADD)|CASE$")
 
 

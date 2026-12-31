@@ -3,15 +3,23 @@
 NSE: the public equity list CSV. BSE: download the scrip list from bseindia.com
 (Markets > Equity > List of Scrips > Download) and save it to data/inbox/bse_scrips.csv
 — it's merged by ISIN to fill in BSE codes and industry.
+Industry otherwise comes from NSE's NIFTY Total Market list (about 1,000 companies).
+
+Every other agent matches filings to companies through this list, so an empty one silently stops them all: ensure() fills it
+as soon as the worker starts and keeps retrying, a failed run is recorded, and files that found no company are retried.
 """
 from __future__ import annotations
 import io
+import logging
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 from .. import fetch, settings
-from ..db import AgentRun, Company, Session
+from ..db import AgentRun, Company, FeedDoc, Session
 
+log = logging.getLogger("company_master")
 NSE_LIST = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+INDUSTRY_LIST = "https://nsearchives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"
+ENOUGH = 1000                          # NSE lists over 2,000 companies: far fewer means the list isn't really there
 
 
 def _col(df, *names):
@@ -56,14 +64,54 @@ def load_bse() -> pd.DataFrame:
     return out[out["isin"].str.len() == 12]
 
 
-def run(nse_csv_text: str | None = None) -> int:
-    nse = load_nse(nse_csv_text)
+def load_industries(csv_text: str | None = None) -> dict[str, str]:
+    """{isin: industry}; empty when the list can't be fetched (the company list still loads)."""
+    try:
+        df = pd.read_csv(io.StringIO(csv_text if csv_text is not None else fetch.get(INDUSTRY_LIST).text))
+        rows = zip(df[_col(df, "isin")], df[_col(df, "industry")])
+        return {str(i).strip(): str(v).strip() for i, v in rows if isinstance(i, str) and isinstance(v, str)}
+    except Exception as e:
+        log.warning("industry list unavailable: %s", e)
+        return {}
+
+
+def count() -> int:
+    with Session() as s:
+        return s.scalar(select(func.count()).select_from(Company).where(Company.nse_symbol.is_not(None))) or 0
+
+
+def ensure() -> int:
+    """Load the list now if it's missing; does nothing once it's there."""
+    return 0 if count() >= ENOUGH else run()
+
+
+def run(nse_csv_text: str | None = None, industry_csv_text: str | None = None) -> int:
+    try:
+        nse = load_nse(nse_csv_text)
+        if nse_csv_text is None and len(nse) < ENOUGH:
+            raise ValueError(f"NSE's list held only {len(nse)} companies")
+        industries = load_industries(industry_csv_text) if nse_csv_text is None or industry_csv_text is not None else {}
+        return _store(nse, industries)
+    except Exception as e:
+        with Session() as s:
+            s.add(AgentRun(agent="company_master", ok=False, message=f"{type(e).__name__}: {e}"[:300]))
+            s.commit()
+        raise
+
+
+def _store(nse: pd.DataFrame, industries: dict[str, str]) -> int:
     bse = load_bse()
     merged = nse.merge(bse[["isin", "bse_code", "industry"]], on="isin", how="outer")
     bse_only = bse.set_index("isin")["name"]
     n = 0
     with Session() as s:
         existing = {c.isin: c for c in s.scalars(select(Company))}
+        before = sum(c.nse_symbol is not None for c in existing.values())
+        now_at = {r.nse_symbol: r.isin for r in nse.itertuples(index=False) if isinstance(r.nse_symbol, str)}
+        for c in existing.values():             # a split or rename moves a symbol to a new ISIN: free it first
+            if c.nse_symbol and now_at.get(c.nse_symbol, c.isin) != c.isin:
+                c.nse_symbol = None
+        s.flush()
         for r in merged.itertuples(index=False):
             if not isinstance(r.isin, str) or len(r.isin) != 12:
                 continue
@@ -74,10 +122,13 @@ def run(nse_csv_text: str | None = None) -> int:
             c.listing_date = r.listing_date if pd.notna(r.listing_date) else c.listing_date
             c.face_value = float(r.face_value) if pd.notna(r.face_value) else c.face_value
             c.bse_code = r.bse_code if isinstance(r.bse_code, str) else c.bse_code
-            c.industry = r.industry if isinstance(r.industry, str) else c.industry
+            c.industry = r.industry if isinstance(r.industry, str) else industries.get(r.isin) or c.industry
             c.source_url = NSE_LIST
             s.add(c)
             n += 1
+        if before < ENOUGH:                    # filings read while the list was missing matched nobody: read them again
+            for d in s.scalars(select(FeedDoc).where(FeedDoc.status == "unmatched")):
+                d.tries = 0
         s.add(AgentRun(agent="company_master", rows=n))
         s.commit()
     return n

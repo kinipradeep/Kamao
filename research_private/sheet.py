@@ -20,7 +20,7 @@ def needed(limit: int = 0) -> list[dict]:
     """Rows for the workbook: every followed stock whose fundamentals are incomplete, most important first."""
     from . import coverage, exchange_fundamentals, kindex
     today = dt.datetime.now(IST).date()
-    symbols = coverage.focus(figures.MAX_ROWS)
+    symbols = [s for s in kindex.equities_only(coverage.focus(figures.MAX_ROWS)) if not kindex.NOT_A_COMPANY.search(s)]
     fund = kindex.load_fundamentals(symbols, today)
     sectors = kindex.company_facts(symbols).industry.map(kindex.sector_of)
     gate = kindex.fundamental_gate(symbols, fund, sectors, kindex.cfg())

@@ -20,6 +20,7 @@
   python -m invplat.cli reset-password you@example.com  # forgotten: prints a temporary one (must be replaced)
 """
 import argparse
+import datetime as dt
 import getpass
 import logging
 import os
@@ -43,6 +44,8 @@ def schedule():
     from apscheduler.schedulers.blocking import BlockingScheduler
     sch = BlockingScheduler(timezone="Asia/Kolkata")
     sch.add_job(safe, "cron", args=[company_master.run], day_of_week="mon-fri", hour=7, minute=5)
+    sch.add_job(safe, "interval", args=[company_master.ensure], minutes=30, max_instances=1, coalesce=True,
+                next_run_time=dt.datetime.now(dt.timezone.utc))          # no company list, no matched filings: don't wait for 07:05
     sch.add_job(safe, "cron", args=[filings.run], kwargs={"days": 1}, minute="*/15", hour="8-22")
     sch.add_job(safe, "cron", args=[news.run], minute="*/10", hour="6-23")
     sch.add_job(safe, "cron", args=[digest.run], minute="7,37", hour="9-23")

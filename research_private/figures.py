@@ -123,6 +123,8 @@ def check(raw: dict, today: dt.date) -> dict:
     lender = str(raw.get("type") or "").strip().lower() == "lender"
     _accounts(raw, v, lender, today, out, bad)
     _holding(raw, v, today, out, bad)
+    if out["accounts"] and all(v[k] is None for k in HOLDING):
+        bad("Shareholding is still blank: the stock stays 'no data' until the pledge is known")
     return out
 
 

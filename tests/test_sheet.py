@@ -128,3 +128,8 @@ def test_pages_need_the_admin_and_a_token(app_data, monkeypatch):
     c = TestClient(app)
     assert c.get("/coverage/export", follow_redirects=False).status_code in (302, 303, 401, 403)
     assert c.post("/coverage/upload", follow_redirects=False).status_code in (302, 303, 400, 401, 403)
+
+
+def test_accounts_without_shareholding_are_not_called_ready():
+    c = figures.check({**GOOD, "quarter_end": None, "promoter": None, "public": None, "pledged": None}, TODAY)
+    assert c["accounts"] and "Shareholding is still blank" in c["problems"][0]
