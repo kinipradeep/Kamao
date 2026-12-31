@@ -216,3 +216,56 @@ def test_admin_setup_script_keeps_passwords_off_disk_and_ps():
     up = (root / "deploy/update.sh").read_text()
     assert "--admin" in up and "--no-admin" in up and 'bash "$KAMAO_DIR/deploy/admin.sh" setup' in up
     assert "-t 0 && -t 1" in up                                           # never prompts in scripts / cron
+
+
+def test_company_list_upload(admin):
+    from invplat.db import Company
+    head = "SYMBOL,NAME OF COMPANY, SERIES, DATE OF LISTING, PAID UP VALUE, MARKET LOT, ISIN NUMBER, FACE VALUE\n"
+    rows = "".join(f"UP{i:04d},Upload {i} Limited,EQ,06-OCT-2008,5,1,INE9UP{i:04d}10,5\n" for i in range(1100))
+    ind = "Company Name,Industry,Symbol,Series,ISIN Code\nUpload 1,Financial Services,UP0001,EQ,INE9UP000110\n"
+    send = lambda *f, t=None: admin.post("/admin/companies/upload", data={"token": t or tok(admin, "/admin")},
+                                         files=[("files", (f"{i}.csv", x)) for i, x in enumerate(f)])
+    assert send(head + rows, t="bad").status_code == 400
+    assert "isn&#39;t NSE" in send("a,b\n1,2\n").text and "needed first" in send(ind).text
+    assert "holds only 1" in send(head + rows.splitlines()[0]).text
+    try:
+        assert "1,1" in send(ind, head + rows).text                          # either order
+        with Session() as s:
+            assert s.get(Company, "INE9UP000110").industry == "Financial Services"
+        assert "updated" in send(ind.replace("Financial Services", "Chemicals")).text
+        with Session() as s:
+            assert s.get(Company, "INE9UP000110").industry == "Chemicals"
+        assert "upload companies" in admin.get("/admin/activity").text
+        assert TestClient(app).post("/admin/companies/upload", follow_redirects=False).status_code in (303, 401, 403)
+    finally:
+        with Session() as s:
+            s.query(Company).filter(Company.isin.like("INE9UP%")).delete()
+            s.commit()
+
+
+def test_a_silent_host_is_left_alone_for_a_while(monkeypatch):
+    import requests
+    from invplat import fetch, security
+    calls = []
+
+    class Dead:
+        def get(self, url, **k):
+            calls.append(url)
+            raise requests.ReadTimeout("Read timed out.")
+    monkeypatch.setattr(security, "is_public_host", lambda h: True)
+    monkeypatch.setattr(fetch, "session_for", lambda h, w=None: Dead())
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    fetch._silent.clear()
+    for _ in range(2):
+        with pytest.raises(requests.ReadTimeout):
+            fetch.get("https://dead.example/x", check_robots=False)
+    with pytest.raises(fetch.Blocked, match="isn't answering"):
+        fetch.get("https://dead.example/x", check_robots=False)
+    assert len(calls) == 6                                                  # nothing sent the third time
+    n, at = fetch._silent["dead.example"]
+    fetch._silent["dead.example"] = (n, at - fetch.PAUSE - 1)
+    with pytest.raises(requests.ReadTimeout):
+        fetch.get("https://dead.example/x", check_robots=False)
+    fetch._silent.clear()
+    from research_private import coverage
+    assert "NSE isn't answering" in coverage._plain("results feed: ReadTimeout: Read timed out.") and coverage._plain("odd") == "odd"

@@ -16,6 +16,18 @@ class Blocked(Exception):
     pass
 
 
+# A host that keeps hanging up or never answering doesn't want this server: stop asking for a while instead of
+# knocking every few minutes, and never change how we introduce ourselves to get in.
+_silent: dict[str, tuple[int, float]] = {}          # host -> (failed requests in a row, when the last one failed)
+PATIENCE, PAUSE = 2, 3 * 3600
+
+
+def _check_pause(host: str) -> None:
+    n, at = _silent.get(host, (0, 0.0))
+    if n >= PATIENCE and time.monotonic() - at < PAUSE:
+        raise Blocked(f"{host} isn't answering this server; trying again within {PAUSE // 3600} hours")
+
+
 def _guard(url: str):
     """SSRF guard for every outbound fetch: http(s) only, public hosts only."""
     from .security import is_public_host
@@ -64,6 +76,7 @@ def get(url: str, *, warmup: str | None = None, check_robots: bool = True, max_b
         **kw) -> requests.Response:
     _guard(url)
     host = urlparse(url).netloc
+    _check_pause(host)
     if check_robots and not _allowed(url):
         raise Blocked(f"robots.txt disallows {url}")
     wait = settings.FETCH_MIN_INTERVAL - (time.monotonic() - _last.get(host, 0))
@@ -84,6 +97,7 @@ def get(url: str, *, warmup: str | None = None, check_robots: bool = True, max_b
             if r.status_code in (429, 503):
                 time.sleep(10 * (attempt + 1))
                 continue
+            _silent.pop(host, None)
             r.raise_for_status()
             if max_bytes is not None:              # cap download size (PDF bombs, runaway responses)
                 body = bytearray()
@@ -94,8 +108,10 @@ def get(url: str, *, warmup: str | None = None, check_robots: bool = True, max_b
                         raise Blocked(f"response over {max_bytes} bytes: {url[:80]}")
                 r._content = bytes(body)
             return r
-        except requests.RequestException:
+        except requests.RequestException as e:
             if attempt == 2:
+                if isinstance(e, (requests.Timeout, requests.ConnectionError)):
+                    _silent[host] = (_silent.get(host, (0, 0.0))[0] + 1, time.monotonic())
                 raise
             time.sleep(5 * (attempt + 1))
     raise RuntimeError(f"gave up on {url}")
