@@ -140,7 +140,10 @@ def feeds() -> list[dict]:
                             "failed": count("failed"), "ok": bool(r and r.ok and now - at < dt.timedelta(hours=2)),
                             "note": (r.message if r else "has never run: is the worker container up?") or None})
     except Exception as e:
-        out.append({"feed": "NSE filings", "last": None, "read": 0, "failed": 0, "ok": False, "note": f"not reachable: {e}"[:200]})
+        log.warning("NSE filings can't be read: %s", e)
+        note = ("Kamao isn't allowed to read its own filings database. Run sudo kamao-update on the server"
+                if "permission denied" in str(e) else f"Kamao's filings database can't be reached ({type(e).__name__})")
+        out.append({"feed": "NSE filings", "last": None, "read": 0, "failed": 0, "ok": False, "note": note, "blind": True})
     return out
 
 
@@ -158,8 +161,9 @@ def warnings(tot: dict, feed: list[dict], hist: list[dict], today: dt.date) -> l
         out.append(f"complete data fell from {before[-1]['pct']}% to {tot['pct']}% of stocks since {before[-1]['day']}")
     if tot["conflicts"]:
         out.append(f"{tot['conflicts']} stock(s) where NSE and the company's own document disagree: blocked until settled")
-    if tot["n"] and tot["late"] > tot["n"] / 2:
-        out.append(f"{tot['late']} of {tot['n']} stocks have an overdue filing missing")
+    if tot["n"] and tot["late"] > tot["n"] / 2 and not any(f.get("blind") for f in feed):     # else it's one fault, not 50
+        out.append(f"{tot['late']} of {tot['n']} stocks lack their latest results or shareholding. NSE's feeds only carry new "
+                   "filings, so older ones come from company sites or arrive with the next quarter")
     return out
 
 

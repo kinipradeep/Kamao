@@ -105,7 +105,7 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   AI only copies figures; every one must be printed on its page, in the stated unit, and the accounts must add up, all
   checked in code. PDF text is untrusted data. Unknown is never zero (pledge, borrowings). NSE wins; a disagreement over
   2% blocks the stock. `coverage.py` measures completeness and raises warnings. New public tables the private app reads
-  need a grant in `deploy/install.sh` and `ops/readonly_role.sql`.
+  need a grant in `ops/readonly_grants.sql`.
 - Screeners (`screens.py`) run on private Kite data; their output stays in the private app.
 - Predictions (`predict/v2.py`) stay private. LLM views are logged and only blended after beating the quant
   model live (`predict/tracker.py`) — never back-test LLMs on past dates (training-data leakage).

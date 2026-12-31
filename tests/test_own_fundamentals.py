@@ -419,3 +419,16 @@ def test_robots_redirects_cannot_reach_inside_the_server(monkeypatch):
     fetch._allowed("https://r.example/x")
     fetch._robots.pop("https://r.example", None)
     assert seen == ["https://r.example/robots.txt"]
+
+
+def test_one_database_fault_is_one_plain_warning(monkeypatch):
+    from research_private import coverage
+    import invplat.db
+
+    def denied():
+        raise RuntimeError("(psycopg.errors.InsufficientPrivilege) permission denied for table agent_runs [SQL: SELECT ...")
+    monkeypatch.setattr(invplat.db, "Session", denied)
+    tot = {"n": 50, "late": 50, "pct": 0, "conflicts": 0}
+    out = coverage.warnings(tot, coverage.feeds(), [], dt.date(2026, 12, 31))
+    assert len(out) == 1 and "sudo kamao-update" in out[0] and "SQL" not in out[0]
+    assert "company sites" in coverage.warnings(tot, [], [], dt.date(2026, 12, 31))[0]

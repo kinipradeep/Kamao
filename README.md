@@ -165,7 +165,7 @@ A separate service with its own database, served by Caddy on port 443 at its own
 1. Subscribe to the **paid** Kite Connect plan (₹500/month per app). Create one app for yourself and one per family member, all under your developer profile. On every app set the redirect URL to `https://<PRIVATE_DOMAIN>/kite/callback` and the postback URL to `https://<PRIVATE_DOMAIN>/kite/postback` (the admin page shows both).
 2. Whitelist the VM's static IP on the Kite developer console. Order placement only works from it.
 3. `cp .env.private.example .env.private` and fill it in (keys, `PRIVATE_SECRET_KEY`, AI model keys).
-4. `docker compose exec -T db psql -U invplat invplat < ops/readonly_role.sql` (the research service gets read-only access to news and filings).
+4. `docker compose exec -T db psql -U invplat invplat < ops/readonly_role.sql`, then the same with `ops/readonly_grants.sql` (the research service gets read-only access to news and filings).
 5. `docker compose up -d --build research research-scheduler`
 6. `docker compose exec research python -m research_private.kite create-admin kini`, then sign in and scan the QR code.
 7. In **Family & limits**: add each family member, link their Kite app (with the family declaration), set limits, and switch trading on. Set `KITE_ALLOW_ORDERS=1` when you're ready.

@@ -17,6 +17,7 @@ KAMAO_DIR="${KAMAO_DIR:-/opt/kamao}"
 KAMAO_CONFIG="${KAMAO_CONFIG:-$KAMAO_DIR/kamao.env}"
 KAMAO_DRY_RUN="${KAMAO_DRY_RUN:-0}"           # 1 = only render settings (used by tests)
 KAMAO_SKIP_CLONE="${KAMAO_SKIP_CLONE:-0}"
+KAMAO_RESTARTED="${KAMAO_RESTARTED:-0}"       # set when the installer restarts itself after an update
 CREDS="${KAMAO_CREDS_FILE:-/root/kamao-credentials.txt}"
 LOG_TAG="[kamao]"
 
@@ -113,8 +114,14 @@ get_code() {
     :
   elif [[ -d "$KAMAO_DIR/.git" ]]; then
     log "Updating code in $KAMAO_DIR"
+    local before; before="$(git -C "$KAMAO_DIR" rev-parse HEAD)"
     git -C "$KAMAO_DIR" fetch --depth=1 origin "$KAMAO_BRANCH"
     git -C "$KAMAO_DIR" checkout -q -B "$KAMAO_BRANCH" FETCH_HEAD
+    # bash already holds the old copy of this script, so its steps would run one update late: start the new one
+    if [[ "$KAMAO_RESTARTED" != 1 && "$(git -C "$KAMAO_DIR" rev-parse HEAD)" != "$before" ]]; then
+      log "Continuing with the updated installer"
+      exec env KAMAO_RESTARTED=1 KAMAO_SKIP_CLONE=1 bash "$KAMAO_DIR/deploy/install.sh"
+    fi
   else
     log "Downloading Kamao into $KAMAO_DIR"
     git clone --depth=1 --branch "$KAMAO_BRANCH" "$KAMAO_REPO" "$KAMAO_DIR"
@@ -162,11 +169,8 @@ DO \$\$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'kamao_ro') THEN CREATE ROLE kamao_ro LOGIN; END IF;
 END \$\$;
 ALTER ROLE kamao_ro WITH LOGIN PASSWORD '${pw}';
-GRANT CONNECT ON DATABASE invplat TO kamao_ro;
-GRANT USAGE ON SCHEMA public TO kamao_ro;
-GRANT SELECT ON companies, filings, events, news, summaries, people, board_roles, financials, shareholding,
-  agent_runs, feed_docs, deals TO kamao_ro;
 SQL
+  compose exec -T db psql -v ON_ERROR_STOP=1 -U invplat invplat < "$KAMAO_DIR/ops/readonly_grants.sql"
   compose restart research research-scheduler >/dev/null
 }
 
@@ -321,10 +325,12 @@ main() {
   preflight
   local first=1; [[ -f "$CREDS" ]] && first=0
   PUBLIC_IP="$(public_ip)"
-  base_system
-  harden_ssh
-  install_docker
-  firewall
+  if [[ "$KAMAO_RESTARTED" != 1 ]]; then      # already done before the restart
+    base_system
+    harden_ssh
+    install_docker
+    firewall
+  fi
   get_code
   render_settings
   start_services
@@ -339,4 +345,4 @@ main() {
 if [[ "$KAMAO_DRY_RUN" != 1 ]]; then
   ( umask 077; touch /var/log/kamao-install.log ); chmod 600 /var/log/kamao-install.log   # root-only, even if it existed
 fi
-main "$@" 2>&1 | { if [[ "$KAMAO_DRY_RUN" == 1 ]]; then cat; else tee -a /var/log/kamao-install.log; fi; }
+main "$@" 2>&1 | { if [[ "$KAMAO_DRY_RUN" == 1 || "$KAMAO_RESTARTED" == 1 ]]; then cat; else tee -a /var/log/kamao-install.log; fi; }
