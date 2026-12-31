@@ -270,6 +270,8 @@ The return and R-multiple then feed back in three ways:
 
 **Trade this plan** opens the order ticket with entry, stop and target filled in; you confirm. Settings: `SCAN_*` and `RECO_*` in kamao.env. Command line: `python -m research_private.kite recommend [--no-llm] [--no-sync]`. We don't log in to Chartink or Screener from the server: their scans run here on Zerodha data, and your own lists come in through the page or the browser capture.
 
+**Fundamentals workbook (Research → Data coverage).** *Export stocks that need data* downloads an Excel file of every followed stock with gaps, most important first. Fill it in by hand or with the Claude plugin in `plugin/kamao-fundamentals`, then *Upload filled file*. Each row must add up and link to its document; refused rows are listed with the reason. A Screener screen exported as CSV works in the same box. To package the plugin: `cd plugin/kamao-fundamentals && zip -r ../kamao-fundamentals.plugin .`
+
 **Risk desk (Research → Risk desk).** Shows what each book (index, Dhan, both Autopilot pots, and all real money together) could lose, forecast from daily candles.
 - **Bad day:** the average loss on the worst 1 day in 40, at today's volatility. The index limit is 3% (Index settings); an Autopilot pot's limit is its daily loss stop.
 - **One bet:** stocks whose moves are about 0.7 correlated or more share one limit: 25% of the index, 40% of a pot.

@@ -1,0 +1,7 @@
+{% extends "p_base.html" %}{% block body %}<div class="card"><h2>Fundamentals upload</h2>
+{% if err %}<p class="err">Nothing was saved: {{ err }}.</p>{% else %}
+<p class="ok">{{ out.saved }} stock(s) saved, {{ out.ready }} with nothing left to fix.{% if out.empty %} {{ out.empty }} row(s) were still empty.{% endif %}</p>
+{% if out.problems %}<h3>To fix</h3><p class="muted">Correct these in the file and upload it again. Parts that passed are already saved.</p>
+<table><tr><th>Stock</th><th style="text-align:left">Why</th></tr>{% for s, why in out.problems %}<tr><td><b>{{ s }}</b></td><td style="text-align:left">{% for w in why %}{{ w }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>{% endfor %}</table>{% endif %}
+<p>To use the new figures in the index, open <a href="/index">Index</a> and press Rebuild now.</p>{% endif %}
+<p><a class="btn" href="/coverage">Back to Data coverage</a></p></div>{% endblock %}

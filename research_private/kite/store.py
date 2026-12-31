@@ -263,6 +263,19 @@ class IrDocument(Base):
     read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class SheetFigure(Base):
+    """Figures from an uploaded fundamentals workbook that passed the checks (Rs crore). Private research only."""
+    __tablename__ = "sheet_figures"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(12))                  # accounts | holding
+    period_end: Mapped[dt.date] = mapped_column(Date)
+    data: Mapped[dict] = mapped_column(JSON)
+    source_url: Mapped[str] = mapped_column(String(1000))
+    added_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (UniqueConstraint("symbol", "kind"),)
+
+
 class TradeIdea(Base):
     """A bot proposal. The admin decides whether and how much to trade; skipped ideas are still
     scored (counterfactually) so the bot learns from everything it proposed."""

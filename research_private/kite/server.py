@@ -22,7 +22,7 @@ from urllib.parse import quote
 import pandas as pd
 from urllib.parse import quote_plus
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
@@ -812,14 +812,57 @@ _IR_JOB = {"running": False, "note": None}
 
 @app.get("/coverage", response_class=HTMLResponse)
 def coverage_page(request: Request, only: int = 0, msg: str = "", u: PrivateUser = Depends(admin_only)):
-    from .. import coverage, ir_reader
+    from .. import coverage, ir_reader, sheet
     rows = coverage.table(coverage.focus(ir_reader.COMPANIES))
     tot, feed = coverage.totals(rows), coverage.feeds()
     if only:
         rows = [r for r in rows if not r["complete"] or r["late"] or r["conflict"]]
     return render(request, "p_coverage.html", u, rows=rows, tot=tot, feeds=feed, only=only, msg=msg[:300], job=_IR_JOB,
                   limit=ir_reader.COMPANIES, docs=ir_reader.DOCS_PER_DAY,
-                  warn=coverage.warnings(tot, feed, coverage.history(), dt.datetime.now(coverage.IST).date()))
+                  warn=coverage.warnings(tot, feed, coverage.history(), dt.datetime.now(coverage.IST).date()), uploaded=sheet.uploaded())
+
+
+@app.get("/coverage/export")
+def coverage_export(u: PrivateUser = Depends(admin_only)):
+    """Every followed stock that lacks fundamentals, as a workbook to fill in."""
+    from .. import sheet
+    return Response(sheet.export(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=kamao-fundamentals-{dt.datetime.now(sheet.IST):%Y-%m-%d}.xlsx",
+                             "Cache-Control": "no-store"})
+
+
+@app.post("/coverage/upload", response_class=HTMLResponse)
+async def coverage_upload(request: Request, u: PrivateUser = Depends(admin_only)):
+    """The filled-in workbook, or a Screener CSV export. Shows what was accepted and why the rest was refused."""
+    form = await request.form(max_files=1, max_fields=5)
+    check_csrf(request, str(form.get("token") or ""))
+    from .. import sheet
+    from ..browser_capture import import_screener_csv
+    f, out, err = form.get("file"), None, None
+    try:
+        data = await f.read(5_000_001) if hasattr(f, "read") else b""
+        if not data or len(data) > 5_000_000:
+            raise ValueError("choose a file up to 5 MB")
+        if str(f.filename or "").lower().endswith(".csv"):
+            got = import_screener_csv(data.decode("utf-8-sig", errors="replace"))
+            out = {"saved": got["rows"], "ready": got["rows"], "empty": 0,
+                   "problems": [("Screener file", ["columns not found: " + ", ".join(got["missing"])])] if got["missing"] else []}
+        else:
+            out = await run_in_threadpool(sheet.load, data)
+    except ValueError as e:
+        err = str(e)
+    except Exception:
+        logging.getLogger("sheet").exception("fundamentals upload failed")
+        err = "couldn't read that file"
+    return render(request, "p_upload.html", u, out=out, err=err)
+
+
+@app.post("/coverage/remove")
+def coverage_remove(request: Request, symbol: str = Form(...), token: str = Form(""), u: PrivateUser = Depends(admin_only)):
+    check_csrf(request, token)
+    from .. import sheet
+    sym = symbol.strip().upper()[:32]
+    return RedirectResponse("/coverage?msg=" + quote_plus(f"Removed your figures for {sym}" if sheet.remove(sym) else "Nothing to remove"), 303)
 
 
 @app.post("/coverage/read")
