@@ -17,6 +17,10 @@
 <td>{{ r.started_at|ist if r else 'never' }}</td>
 <td class="small">{% if running %}running…{% elif r %}{{ '✓' if r.ok else '✗' }} {{ r.rows }} rows {{ r.message or '' }}{% endif %}</td>
 <td><form method="post" action="/admin/agents/{{ key }}/run" class="inline"><input type="hidden" name="token" value="{{ csrf }}"><button class="btn ghost small-btn" {{ 'disabled' if running }}>Run now</button></form></td></tr>{% endfor %}</tbody></table>
+<section class="card" id="companies"><h2>Load the company list by hand</h2>
+<p class="small muted">Every filing is matched to a company through this list. If NSE doesn't answer this server, open these two links in your own browser, save the files, and choose both here. Repeat every month or so to pick up new listings.</p>
+<p><a href="https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv" rel="noopener noreferrer" target="_blank">1. Company list (EQUITY_L.csv)</a> · <a href="https://nsearchives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv" rel="noopener noreferrer" target="_blank">2. Industries (ind_niftytotalmarket_list.csv)</a></p>
+<form method="post" action="/admin/companies/upload" enctype="multipart/form-data"><input type="hidden" name="token" value="{{ csrf }}"><input type="file" name="files" accept=".csv" multiple required> <button class="btn">Load</button></form></section>
 <p class="small muted">Agents also run on their own schedule. "Run now" is for when you want fresh data immediately.</p>
 <details><summary>Recent agent runs ({{ runs|length }})</summary>
 <table class="tbl"><thead><tr><th>Agent</th><th>Started</th><th>Rows</th><th>OK</th><th>Message</th></tr></thead><tbody>

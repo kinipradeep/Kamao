@@ -123,6 +123,13 @@ def totals(rows: list[dict]) -> dict:
             "compared": comp, "agree_pct": round(100 * ok / comp) if comp else None}
 
 
+def _plain(message: str | None) -> str | None:
+    """A feed's own error, in words when it's the usual one."""
+    if message and any(x in message for x in ("Read timed out", "isn't answering", "Connection aborted", "RemoteDisconnected")):
+        return "NSE isn't answering this server, so no filings arrive from it. Use a Screener export or the spreadsheet on this page"
+    return message or None
+
+
 def feeds() -> list[dict]:
     """The NSE feeds: last check, and files that couldn't be read."""
     now = dt.datetime.now(dt.timezone.utc)
@@ -137,7 +144,8 @@ def feeds() -> list[dict]:
             full = n >= 1000
             out.append({"feed": "Company list", "last": at.astimezone(IST).strftime("%d %b %H:%M") if at else None, "read": n, "failed": 0,
                         "ok": full, "blind": not full, "note": None if full else
-                        (f"holds {n} companies, so no filing can be matched to a stock. " + ((r.message if r else None) or "Loading it is retried every 30 minutes"))})
+                        (f"holds {n} companies, so no filing can be matched to a stock. " + ((_plain(r.message) if r else None) or "Loading it is retried every 30 minutes")
+                         + ". If NSE isn't answering this server, load it by hand on the members' site: Admin > Load the company list by hand")})
             for agent, kinds, label in (("fundamentals", ("results", "annual"), "Results and annual reports"),
                                         ("shareholding", ("shareholding",), "Shareholding and pledges")):
                 r = s.scalars(select(AgentRun).where(AgentRun.agent == agent).order_by(AgentRun.started_at.desc()).limit(1)).first()
@@ -145,7 +153,7 @@ def feeds() -> list[dict]:
                 count = lambda st: s.scalar(select(func.count()).select_from(FeedDoc).where(FeedDoc.kind.in_(kinds), FeedDoc.status == st)) or 0
                 out.append({"feed": label, "last": at.astimezone(IST).strftime("%d %b %H:%M") if at else None, "read": count("ok"),
                             "failed": count("failed"), "ok": bool(r and r.ok and now - at < dt.timedelta(hours=2)),
-                            "note": (r.message if r else "has never run: is the worker container up?") or None})
+                            "note": _plain(r.message) if r else "has never run: is the worker container up?"})
     except Exception as e:
         log.warning("NSE filings can't be read: %s", e)
         note = ("Kamao isn't allowed to read its own filings database. Run sudo kamao-update on the server"

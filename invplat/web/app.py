@@ -3,6 +3,7 @@ invitation acceptance and the privacy notice needs a signed-in account. There is
 Run: uvicorn invplat.web.app:app --host 0.0.0.0 --port 8000"""
 from __future__ import annotations
 import datetime as dt
+import logging
 import re
 import secrets
 import threading
@@ -644,6 +645,30 @@ def admin(request: Request, s=Depends(db), user=Depends(require_admin)):
                   deals=s.scalar(select(func.count(Deal.id))), people=people, active=active,
                   pending=len(invites.pending()), no_mfa=s.scalar(select(func.count(User.id)).where(
                       User.is_admin.is_(True), User.mfa_enabled.is_(False))) or 0)
+
+
+@app.post("/admin/companies/upload", response_class=HTMLResponse)
+async def admin_upload_companies(request: Request, s=Depends(db), user=Depends(require_admin)):
+    """NSE's company and industry lists, for a server NSE doesn't answer."""
+    form = await request.form(max_files=2, max_fields=5)
+    check_csrf(request, str(form.get("token") or ""))
+    from ..agents import company_master
+    try:
+        files = [f for f in form.getlist("files") if hasattr(f, "read")]
+        raw = [await f.read(5_000_001) for f in files]
+        raw = [x for x in raw if x]
+        if not raw or any(len(x) > 5_000_000 for x in raw):
+            raise ValueError("choose one or two CSV files, each up to 5 MB")
+        n = await run_in_threadpool(company_master.load_files, [x.decode("utf-8-sig", errors="replace") for x in raw])
+        title, msg = "Company list updated", f"{n:,} companies read. Filings that found no company before are read again on the next check."
+    except ValueError as e:
+        title, msg = "Nothing was changed", str(e)[:300]
+    except Exception as e:
+        logging.getLogger("invplat").exception("company list upload failed")
+        title, msg = "Nothing was changed", f"That file couldn't be read ({type(e).__name__})."
+    invites.audit(s, user.email, "upload_companies", title)
+    s.commit()
+    return render(request, "admin_msg.html", user, title=title, msg=msg, secret=None, back="/admin", tab="overview")
 
 
 @app.post("/admin/agents/{name}/run")

@@ -99,6 +99,34 @@ def run(nse_csv_text: str | None = None, industry_csv_text: str | None = None) -
         raise
 
 
+def load_files(texts: list[str]) -> int:
+    """The two lists, downloaded from NSE in the owner's own browser: some servers can't reach NSE at all.
+    The company list is needed the first time; the industry list on its own only updates industries."""
+    nse = ind = None
+    for t in texts:
+        head = t.lstrip("\ufeff")[:300].splitlines()[0].upper() if t.strip() else ""
+        if "NAME OF COMPANY" in head and "ISIN" in head:
+            nse = t.lstrip("\ufeff")
+        elif "INDUSTRY" in head and "ISIN" in head:
+            ind = t.lstrip("\ufeff")
+        else:
+            raise ValueError("one of the files isn't NSE's EQUITY_L.csv or its Total Market list")
+    if nse is None:
+        if count() < ENOUGH:
+            raise ValueError("EQUITY_L.csv is needed first")
+        got = load_industries(ind)
+        with Session() as s:
+            rows = [c for c in s.scalars(select(Company)) if c.isin in got]
+            for c in rows:
+                c.industry = got[c.isin]
+            s.add(AgentRun(agent="company_master", rows=len(rows), message="industries, from an uploaded file"))
+            s.commit()
+        return len(rows)
+    if len(load_nse(nse)) < ENOUGH:
+        raise ValueError(f"EQUITY_L.csv holds only {len(load_nse(nse))} companies: download it again")
+    return run(nse, ind)
+
+
 def _store(nse: pd.DataFrame, industries: dict[str, str]) -> int:
     bse = load_bse()
     merged = nse.merge(bse[["isin", "bse_code", "industry"]], on="isin", how="outer")

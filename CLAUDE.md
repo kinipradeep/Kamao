@@ -108,6 +108,8 @@ Don't add public pages or a sign-up form without the owner saying so. Invitation
   need a grant in `ops/readonly_grants.sql`.
 - The company list (`company_master.py`) is what every agent uses to match a filing to a stock: the worker loads it at start and
   retries every 30 min until it holds 1,000+, failures are recorded, and Data coverage shows it as its own feed.
+  NSE doesn't answer the production server (found 31 Dec 2026, IPv4 and IPv6; BSE does). The owner loads NSE's lists by hand on the
+  members' admin page. `fetch.py` pauses a silent host for 3 hours; never pose as a browser or route around a refusal.
 - Fundamentals workbook (`sheet.py`, `figures.py`, owner decision 31 Dec 2026): export the stocks that lack data, fill in,
   upload. Optional extra source: collection above must keep working without it. Every row passes `figures.check` (accounts add
   up, https link per block, blank is never zero); filings come first and a disagreement over 2% blocks. Private only.
